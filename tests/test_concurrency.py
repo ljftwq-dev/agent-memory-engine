@@ -4,6 +4,7 @@ Writers serialize through db.WRITE_LOCK; readers run concurrently against the
 same SQLite file. With WAL enabled, readers must never see "database is
 locked", and every write must land exactly once.
 """
+import sqlite3
 import threading
 from datetime import datetime, timedelta
 
@@ -209,3 +210,84 @@ def test_every_write_api_commits_while_holding_the_lock(commit_log, name):
 
     assert commit_log, f"{name} committed nothing"
     assert all(commit_log), f"{name} committed outside WRITE_LOCK: {commit_log}"
+
+
+# ---------------------------------------------------------------------------
+# FTS index rebuild: one transaction
+# ---------------------------------------------------------------------------
+
+def _fts_count():
+    conn = db.get_conn()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM episodic_fts").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _fts_finds(phrase, expect_rowid):
+    conn = db.get_conn()
+    try:
+        return [rid for rid, _ in db.fts5_search(conn, phrase, 5)] == [expect_rowid]
+    finally:
+        conn.close()
+
+
+def test_fts_rebuild_rolls_back_on_failure(monkeypatch):
+    """Regression: the rebuild dropped the index, recreated it and only then
+    backfilled, one autocommit statement at a time. A failure in the
+    backfill left an EMPTY index with live triggers - every existing memory
+    silently vanished from BM25 until the next start."""
+    from engine import tokenize
+
+    rid, _ = remember("t", "fts rollback probe summary")
+    assert _fts_finds("rollback probe", rid)
+
+    def broken(text):
+        raise RuntimeError("backfill exploded")
+
+    monkeypatch.setattr(tokenize, "fts_index_text", broken)   # new connections get it
+    with pytest.raises(sqlite3.Error):
+        db.init_db(dim=embed.dim())
+    monkeypatch.undo()
+
+    # the previous index AND its triggers are still in place and in sync
+    assert _fts_finds("rollback probe", rid)
+    rid2, _ = remember("t", "brandnew zzq token after the failed rebuild")
+    assert _fts_finds("brandnew zzq", rid2)
+
+
+def test_fts_rebuild_waits_for_a_concurrent_writer():
+    """BEGIN IMMEDIATE up front: a write transaction held elsewhere blocks the
+    rebuild until it commits, so no row can slip in unindexed."""
+    rid, _ = remember("t", "rebuild wait probe summary")
+    holder = db.get_conn()
+    done = threading.Event()
+
+    def rebuild():
+        try:
+            db.init_db(dim=embed.dim())
+        finally:
+            done.set()
+
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        now = datetime.now().isoformat(timespec="seconds")
+        holder.execute("INSERT INTO episodic (ts, topic, summary, created_ts) "
+                       "VALUES (?, 't', 'committed during someone else index maintenance', ?)",
+                       (now, now))
+        t = threading.Thread(target=rebuild)
+        t.start()
+        assert not done.wait(0.5), "rebuild ran while another writer held the lock"
+        holder.commit()
+    finally:
+        holder.close()
+    assert done.wait(10)
+    t.join()
+    n = db.get_conn()
+    try:
+        rows = n.execute("SELECT COUNT(*) FROM episodic").fetchone()[0]
+    finally:
+        n.close()
+    assert _fts_count() == rows                 # every memory is indexed
+    assert _fts_finds("wait probe", rid)
+    assert _fts_finds("index maintenance", rid + 1)
