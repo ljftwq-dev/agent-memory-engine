@@ -38,6 +38,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `test_migration_adds_kind_column` skipped on every fresh schema, so the
   `kind` migration was never exercised; it now builds a pre-typology table
   and checks the migration for real.
+- **`POST /forget` with `{"purge": "false"}` no longer purges.** It was
+  `bool(data.get("purge"))` and `bool("false")` is `True`, so a
+  string-valued flag (what shells and many clients send) deleted every weak
+  memory. Booleans now parse as booleans (`true/false/1/0/yes/no/on/off`);
+  a non-numeric `threshold` is a 400, not a 500.
+- **500 responses no longer echo the Python traceback.** It exposed file
+  paths and source to any caller; the traceback still goes to the server
+  log, and `AME_DEBUG_ERRORS=1` puts it back in the body for local
+  debugging.
+- **The FTS index rebuild is one transaction** (`BEGIN IMMEDIATE`). It used
+  to drop the index, recreate it and backfill row by row with autocommit,
+  so a failure in the backfill left an empty index with live triggers (every
+  memory gone from BM25 until the next start), and a write from another
+  process could slip in unindexed between the statements.
 
 ### Added
 - CI: a `test-extras` job installs `.[dev,mcp,jieba]` and fails if any test
@@ -45,8 +59,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `lint` job (`ruff check .`; config in `pyproject.toml`).
 - `lookup(update_hits=False)` / `build_pack(update_hits=False)` for strictly
   read-only callers; `init_db(rebuild_fts=False)`.
+- MCP tools carry behavior hints (`readOnlyHint` / `destructiveHint` /
+  `idempotentHint` / `openWorldHint`), all set explicitly so clients that
+  gate approvals on them see the truth: four tools are read-only, only
+  `engram_upsert` is destructive (a refresh overwrites the state line), and
+  `recall` / `engram_lookup` / `bootstrap` are *not* read-only because the
+  server updates strength/tau or hit counters on those calls.
+- `AME_RECALL_UPDATE=0`: GET /recall stops refreshing strength/tau unless a
+  request says `?update=1` (for dashboards and monitoring; default unchanged).
+- `AME_TAU_MAX_DAYS`: ceiling for tau in days, `0` = unlimited (default,
+  unchanged). Uncapped, ~20 recalls take a 7-day tau past 30 years; with a
+  cap, an overgrown tau is pulled back to the cap on its next reinforcement.
+- The server prints a warning when it binds a non-loopback address without
+  `AME_API_TOKEN` (anyone who can reach the port can rewrite the memories).
+- **`python -m engine.reembed`**: finds memories that were stored while the
+  embedding model was unavailable - they carry deterministic hash vectors
+  and are detected by exact byte comparison with the hash vector of their
+  summary - and `--fix` re-embeds them with the loaded model. The server
+  prints how many it found at startup once the real model is up.
 
 ### Changed
+- **No CORS headers by default** (was `Access-Control-Allow-Origin: *`, which
+  let any web page in the user's browser read the API and POST to it). The
+  bundled dashboard is same-origin and needs none; set `AME_CORS_ORIGIN`
+  (an origin, or `*` for the old behavior) for a browser UI on another
+  origin.
+- README "Concurrency model" now states what actually holds: one server
+  process writes; the CLIs are second processes without the in-process lock
+  (covered only by the 5 s `busy_timeout`); the MCP proxy never opens the
+  DB (it is a stdio-to-HTTP proxy, not the "second process" the text named).
+  README and SECURITY.md say what the token is and is not (shared secret,
+  no TLS, stdio boundary).
 - `.gitignore` also covers SQLite WAL/SHM sidecar files and tool caches.
 
 ## [0.5.1] - 2026-10-28
