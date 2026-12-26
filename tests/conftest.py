@@ -9,6 +9,7 @@
 import os
 import sys
 import tempfile
+import threading
 
 # Make the repo root importable so `from engine import ...` works.
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -30,6 +31,67 @@ os.environ["TRANSFORMERS_OFFLINE"] = "1"
 import pytest  # noqa: E402
 
 from engine import db, embed  # noqa: E402
+
+
+class LockProbe:
+    """Stand-in for ``db.WRITE_LOCK`` that counts acquisitions.
+
+    Every write path writes ``with db.WRITE_LOCK`` (attribute lookup at call
+    time), so swapping the module attribute lets a test check how often a
+    batch takes the lock and start competing threads while it is held.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.acquisitions = 0
+        self.held = False
+        self.first_acquire = threading.Event()
+
+    def reset(self):
+        self.acquisitions = 0
+        self.first_acquire.clear()
+
+    def __enter__(self):
+        self._lock.acquire()
+        self.acquisitions += 1
+        self.held = True
+        self.first_acquire.set()
+
+    def __exit__(self, *exc):
+        self.held = False
+        self._lock.release()
+
+
+@pytest.fixture()
+def lock_probe(monkeypatch):
+    probe = LockProbe()
+    monkeypatch.setattr(db, "WRITE_LOCK", probe)
+    return probe
+
+
+@pytest.fixture()
+def commit_log(monkeypatch, lock_probe):
+    """Log every ``conn.commit()`` made through ``db.get_conn()`` as True /
+    False: was WRITE_LOCK held at that moment? Python's sqlite3 keeps a write
+    transaction open until commit, so a commit outside the lock means the
+    transaction was left open without the lock."""
+    real_get_conn = db.get_conn
+    log = []
+
+    class _ConnProxy:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def commit(self):
+            log.append(lock_probe.held)
+            self._conn.commit()
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    monkeypatch.setattr(db, "get_conn",
+                        lambda *a, **k: _ConnProxy(real_get_conn(*a, **k)))
+    return log
 
 # Lazy-init domain tables live outside init_db's force-reset (which only
 # drops the core episodic/session tables), so tests must drop them here or
@@ -53,7 +115,8 @@ def _fresh_db():
     finally:
         conn.close()
     # reset lazy-init flags so the modules recreate their tables on next use
-    from engine import letters as _letters, engram as _engram
+    from engine import engram as _engram
+    from engine import letters as _letters
     _letters._ready = False
     _engram._ready = False
     yield

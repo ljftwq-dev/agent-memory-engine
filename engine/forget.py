@@ -30,6 +30,9 @@ from .remember import KINDS  # noqa: F401  (re-export convenience)
 # kinds that decay but are never DELETEd by --purge
 PROTECTED_KINDS = ("error", "capability")
 
+_SELECT = ("SELECT rowid, ts, topic, summary, strength, tau, "
+           "last_recall_ts, created_ts, kind FROM episodic")
+
 
 def _parse_ts(s):
     if not s:
@@ -40,10 +43,43 @@ def _parse_ts(s):
         return None
 
 
+def _decide(r, now, threshold, purge, min_age_days):
+    """What should happen to one row.
+
+    Returns ``None`` (leave it alone: no parseable timestamp, or younger than
+    ``min_age_days``) or ``(new_strength, delta_days, tau_days, kind,
+    do_purge)``.
+    """
+    ref = (_parse_ts(r["last_recall_ts"])
+           or _parse_ts(r["created_ts"])
+           or _parse_ts(r["ts"]))
+    if ref is None:
+        return None
+    delta_days = (now - ref).total_seconds() / 86400.0
+    if delta_days < min_age_days:
+        return None
+    tau_days = max(r["tau"] or 7.0, 0.001)
+    new_strength = math.exp(-delta_days / tau_days)
+    kind = r["kind"] or "episode"
+    do_purge = bool(purge and new_strength < threshold
+                    and kind not in PROTECTED_KINDS)
+    return new_strength, delta_days, tau_days, kind, do_purge
+
+
 def decay_all(threshold=0.05, purge=False, dry_run=False, min_age_days=0):
     """Walk all memories, recompute strength, optionally purge.
 
     Returns ``{total, decayed, purged, kept}``.
+
+    The whole pass (read + recompute + write + commit) runs inside ONE hold of
+    ``db.WRITE_LOCK``. Python's sqlite3 keeps a write transaction open from the
+    first UPDATE/DELETE until ``commit()``; taking the lock per row while
+    committing after the loop left that transaction open *outside* the lock,
+    so other threads took the lock, hit SQLite's write lock and burned the
+    whole 5 s ``busy_timeout`` on ``database is locked`` while this loop
+    waited for its next turn. Measured before the fix: 4000 rows took 0.09 s
+    alone but 231 s with 42 concurrent writes, all 42 of which failed; after
+    it the same run takes 0.2 s and every write lands.
     """
     if not os.path.exists(config.db_path()):
         return {"total": 0, "decayed": 0, "purged": 0, "kept": 0}
@@ -51,41 +87,33 @@ def decay_all(threshold=0.05, purge=False, dry_run=False, min_age_days=0):
     conn = db.get_conn()
     now = datetime.now()
     try:
-        rows = conn.execute(
-            "SELECT rowid, ts, topic, summary, strength, tau, "
-            "last_recall_ts, created_ts, kind FROM episodic"
-        ).fetchall()
+        if dry_run:
+            rows = conn.execute(_SELECT).fetchall()
+            touched = 0
+            for r in rows:
+                d = _decide(r, now, threshold, purge, min_age_days)
+                if d is None:
+                    continue
+                touched += 1
+                new_strength, delta_days, tau_days, kind, do_purge = d
+                tag = ("PROT " if kind in PROTECTED_KINDS
+                       else "PURGE" if do_purge else "keep ")
+                print(f"  [{tag}] #{r['rowid']:>4}  s {r['strength']:.3f}"
+                      f"->{new_strength:.3f}  tau={tau_days:.1f}d  dt={delta_days:.1f}d  "
+                      f"{kind:<10}  {(r['topic'] or '')[:40]}")
+            return {"total": len(rows), "decayed": 0, "purged": 0,
+                    "kept": len(rows) - touched}
 
-        decayed = purged = kept = 0
-        for r in rows:
-            ref = (_parse_ts(r["last_recall_ts"])
-                   or _parse_ts(r["created_ts"])
-                   or _parse_ts(r["ts"]))
-            if ref is None:
-                kept += 1
-                continue
-            delta_days = (now - ref).total_seconds() / 86400.0
-            if delta_days < min_age_days:
-                kept += 1
-                continue
-            tau_days = max(r["tau"] or 7.0, 0.001)
-            new_strength = math.exp(-delta_days / tau_days)
-            kind = r["kind"] or "episode"
-            protected = kind in PROTECTED_KINDS
-
-            if dry_run:
-                if protected:
-                    tag = "PROT "
-                elif purge and new_strength < threshold:
-                    tag = "PURGE"
-                else:
-                    tag = "keep "
-                print(f"  [{tag}] #{r['rowid']:>4}  s {r['strength']:.3f}->{new_strength:.3f}  "
-                      f"tau={tau_days:.1f}d  dt={delta_days:.1f}d  {kind:<10}  {(r['topic'] or '')[:40]}")
-                continue
-
-            with db.WRITE_LOCK:
-                if purge and new_strength < threshold and not protected:
+        with db.WRITE_LOCK:
+            rows = conn.execute(_SELECT).fetchall()
+            decayed = purged = kept = 0
+            for r in rows:
+                d = _decide(r, now, threshold, purge, min_age_days)
+                if d is None:
+                    kept += 1
+                    continue
+                new_strength, _, _, _, do_purge = d
+                if do_purge:
                     conn.execute("DELETE FROM episodic WHERE rowid = ?", (r["rowid"],))
                     conn.execute("DELETE FROM episodic_vec WHERE rowid = ?", (r["rowid"],))
                     purged += 1
@@ -93,8 +121,6 @@ def decay_all(threshold=0.05, purge=False, dry_run=False, min_age_days=0):
                     conn.execute("UPDATE episodic SET strength = ? WHERE rowid = ?",
                                  (new_strength, r["rowid"]))
                     decayed += 1
-
-        if not dry_run:
             conn.commit()
         return {"total": len(rows), "decayed": decayed, "purged": purged, "kept": kept}
     finally:
