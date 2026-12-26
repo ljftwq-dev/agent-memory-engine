@@ -21,7 +21,8 @@ import argparse
 from datetime import datetime
 
 from . import db
-from .engram import list_top, lookup as engram_lookup
+from .engram import list_top
+from .engram import lookup as engram_lookup
 from .letters import read_recent
 
 LETTER_CHARS = 160        # per-letter truncation in the pack
@@ -55,8 +56,12 @@ def _last_memory():
         conn.close()
 
 
-def build_pack(max_chars=3000):
-    """Assemble the cold-start pack. Returns ``(text, stats)``."""
+def build_pack(max_chars=3000, update_hits=True):
+    """Assemble the cold-start pack. Returns ``(text, stats)``.
+
+    ``update_hits=False`` makes the proactive probe a pure read (the server's
+    ``--read-only`` mode must not bump the directory's hit counters).
+    """
     now = datetime.now().strftime("%Y-%m-%d %H:%M %A")
     parts = [f"boot:{now}"]
 
@@ -69,8 +74,8 @@ def build_pack(max_chars=3000):
     letters = read_recent(n=N_LETTERS)
     if letters:
         parts.append(f"letters:{len(letters)}")
-        for l in letters:
-            parts.append(f"{l['day']}#{l['id']}|{l['body'][:LETTER_CHARS]}")
+        for letter in letters:
+            parts.append(f"{letter['day']}#{letter['id']}|{letter['body'][:LETTER_CHARS]}")
 
     # directory overview (confidence order)
     concepts = list_top(n=N_CONCEPTS)
@@ -82,7 +87,7 @@ def build_pack(max_chars=3000):
     # proactive probe (pattern 1): ambient signals -> directory lookup
     probes = []
     if last:
-        for h in engram_lookup(last["topic"], top_k=2):
+        for h in engram_lookup(last["topic"], top_k=2, update_hits=update_hits):
             probes.append(f"{h['concept']}|{h['state_summary'][:CONCEPT_CHARS]}")
     if probes:
         parts.append(f"probes(last->dir):{len(probes)}")

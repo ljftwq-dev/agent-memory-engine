@@ -132,6 +132,16 @@ curl -s -H "Authorization: Bearer $AME_API_TOKEN" http://127.0.0.1:8765/recall?q
 设置了 `AME_API_TOKEN` 后，所有端点都要求 `Authorization: Bearer` 头——
 唯独 `/health` 和 `/metrics` 保持开放，健康检查不受影响。
 
+MCP 代理（`agent-memory-mcp`）是另一个进程：要在它的 `env` 里传入同一个
+`AME_API_TOKEN`，它才会带上这个头。不传的话每个工具都会返回
+`engine HTTP server answered 401 Unauthorized`。
+
+### 只读模式
+
+`python -m engine.server --read-only` 对所有 POST 端点返回 403，并且原本带写副作用的
+GET 端点（`/recall` 刷新 strength/τ、`/engram/lookup` 与 `/bootstrap` 累加命中计数）
+变成纯读——适合做面板，或在另一个进程持有数据库时开一个只读的查看端口。
+
 ### 并发模型
 
 单服务进程；写操作在进程内串行（SQLite + vec0 索引不支持并发写），读操作多线程并发。连接以 WAL 模式 + 5 秒 `busy_timeout` 打开：并发读不会被写阻塞，偶发的跨进程访问（比如 MCP stdio 服务读同一个 DB 文件）也能优雅降级，而不是直接抛 `database is locked`。
