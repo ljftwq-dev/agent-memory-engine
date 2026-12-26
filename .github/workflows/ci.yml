@@ -47,3 +47,42 @@ jobs:
 
       - name: Run tests
         run: pytest -q
+
+  # The jobs above install only [dev], so every test behind an optional extra
+  # (MCP proxy, jieba tokenization) is SKIPPED there. This job installs all
+  # extras the suite can use and fails if anything is still skipped, so those
+  # tests actually run somewhere.
+  test-extras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install -e ".[dev,mcp,jieba]"
+
+      - name: Run tests
+        run: pytest -q -rs | tee pytest.log
+
+      - name: Nothing may be skipped in this job
+        run: '! grep -q "^SKIPPED" pytest.log'
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: pip install "ruff==0.16.7"
+
+      - name: Lint
+        run: ruff check .

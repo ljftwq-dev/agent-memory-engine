@@ -9,7 +9,9 @@ Regenerate:
     python docs/make_comparison.py
 """
 import os
+
 import matplotlib
+
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
@@ -101,7 +103,7 @@ rbox(col_xs[0] - 0.8, TOP - len(ROWS) * ROW_H - HEAD_H - 1.2,
 rbox(name_x, TOP - HEAD_H, NAME_W, HEAD_H, HEAD_BG, radius=0.8)
 ax.text(name_x + NAME_W / 2, TOP - HEAD_H / 2, '',
         ha='center', va='center', color='white', weight='bold')
-for x, title in zip(col_xs, COLUMNS):
+for x, title in zip(col_xs, COLUMNS, strict=True):
     weight = 'bold' if title == COLUMNS[0] else 'bold'
     color = '#ffffff'
     rbox(x, TOP - HEAD_H, COL_W, HEAD_H, HEAD_BG, radius=0.8)
@@ -122,7 +124,7 @@ for ri, row in enumerate(ROWS):
     ax.text(name_x + 1.5, yc, name, ha='left', va='center',
             fontsize=10.2, color=NAVY, weight='bold', linespacing=1.15)
 
-    for ci, (x, (text, mark)) in enumerate(zip(col_xs, cells)):
+    for ci, (x, (text, mark)) in enumerate(zip(col_xs, cells, strict=True)):
         # our column already has a band; others get a thin divider feel
         if ci != 0:
             rbox(x, y_bot, COL_W, ROW_H, WHITE, ec=DIVIDER, lw=0.6, radius=0.4)

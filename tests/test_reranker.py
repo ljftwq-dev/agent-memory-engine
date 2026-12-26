@@ -14,8 +14,8 @@ Run:  pytest -q tests/test_reranker.py
 import pytest
 
 from engine import config, reranker
-from engine.remember import remember
 from engine.recall import recall
+from engine.remember import remember
 
 
 @pytest.fixture(autouse=True)

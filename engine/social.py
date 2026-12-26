@@ -134,12 +134,12 @@ def upsert_fan(platform: str, uid: str, nickname=None, favor=None,
                 new_relation = relation_from_favor(new_favor)
             impressions = cur["impressions"]
             if impression:
-                lines = [l for l in impressions.splitlines() if l.strip()]
+                lines = [line for line in impressions.splitlines() if line.strip()]
                 lines.append(impression.strip())
                 impressions = "\n".join(lines[-20:])
             traits = cur["traits"]
             if trait:
-                lines = [l for l in traits.splitlines() if l.strip()]
+                lines = [line for line in traits.splitlines() if line.strip()]
                 lines.append(trait.strip())
                 traits = "\n".join(lines[-20:])
             conn.execute(

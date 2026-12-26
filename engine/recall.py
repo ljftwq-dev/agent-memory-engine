@@ -215,7 +215,7 @@ def recall(query, top_k=3, threshold=None, update=False, min_strength=None,
                                   reverse=True)[:pool_r]
             ce_scores = _rerank_mod.rerank(query, pre_sort)
             if ce_scores is not None:
-                for c, rel_ce in zip(pre_sort, ce_scores):
+                for c, rel_ce in zip(pre_sort, ce_scores, strict=True):
                     c["rerank"] = rel_ce
                     c["sim"] = rel_ce                       # upgraded relevance signal
                     c["score"] = alpha * c["strength_now"] + (1.0 - alpha) * rel_ce
@@ -265,7 +265,8 @@ def _format(results, fmt="text", hybrid=True):
         ts_short = (r["ts"] or "")[:16].replace("T", " ")
         s_now = r.get("strength_now", 1.0)
         lines.append(
-            f"[{i}] score={score:.3f}  {rel_tag}={rel:.3f}  str={s_now:.2f}  {ts_short}  #{r['rowid']}\n"
+            f"[{i}] score={score:.3f}  {rel_tag}={rel:.3f}  str={s_now:.2f}  "
+            f"{ts_short}  #{r['rowid']}\n"
             f"    topic:   {r['topic']}\n"
             f"    summary: {r['summary']}"
         )

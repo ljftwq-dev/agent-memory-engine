@@ -41,16 +41,15 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from engine import db, embed                       # noqa: E402
-from engine.remember import remember               # noqa: E402
-from engine.recall import recall                   # noqa: E402
-
-from benchmark.dataset import MEMORIES, QUERIES    # noqa: E402
-from benchmark import metrics                       # noqa: E402
+from benchmark import metrics  # noqa: E402
+from benchmark.dataset import MEMORIES, QUERIES  # noqa: E402
+from engine import db, embed  # noqa: E402
+from engine.recall import recall  # noqa: E402
+from engine.remember import remember  # noqa: E402
 
 # Isolate retrieval quality: loose gate, no decay filtering, relevance-only score.
-RECALL_KW = dict(top_k=10, threshold=2.0, min_strength=0.0, alpha=0.0,
-                 recall_pool=40, bm25_pool=40, update=False)
+RECALL_KW = {"top_k": 10, "threshold": 2.0, "min_strength": 0.0, "alpha": 0.0,
+             "recall_pool": 40, "bm25_pool": 40, "update": False}
 EVAL_K = 5
 
 
@@ -87,7 +86,7 @@ def main():
     print("=" * 64)
     print(f"  dataset    : {len(MEMORIES)} memories, {len(QUERIES)} queries")
     print(f"  eval @ {EVAL_K}    : nDCG@{EVAL_K}, Recall@{EVAL_K}")
-    print(f"  settings   : threshold=2.0 alpha=0 min_strength=0 (decay neutralized)")
+    print("  settings   : threshold=2.0 alpha=0 min_strength=0 (decay neutralized)")
     print(f"  embed      : {embed.mode()} ({embed.dim()}d)")
     print("=" * 64)
     print("  seeding ...")

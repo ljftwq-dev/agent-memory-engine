@@ -8,13 +8,17 @@ version = "0.5.1"
 description = "Two-stage retrieval + gating long-term memory engine for coding agents."
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{name = "ljftwq-dev", email = "ljftwq-dev@users.noreply.github.com"}]
 keywords = ["agent", "memory", "llm", "rag", "vector-search", "sqlite", "coding-agent"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -71,3 +75,15 @@ packages = ["engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4"]
+
+[tool.ruff.lint.per-file-ignores]
+# The web dashboard is one embedded HTML/CSS/JS string: its lines are not
+# Python style, so line length is not enforced in this file.
+"engine/server.py" = ["E501"]

@@ -1,7 +1,7 @@
 """P3b consolidation tests: clustering, rank-up-only retyping, degraded
 (distinct-topic separation on the hash embedder via no-dedup inserts)."""
 from engine import db
-from engine.consolidate import (_apply_kind_upgrades, cluster, run)
+from engine.consolidate import _apply_kind_upgrades, cluster, run
 from engine.engram import list_top
 from engine.remember import remember
 

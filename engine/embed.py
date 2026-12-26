@@ -104,7 +104,7 @@ def _load_model():
             _MODE = "hash-fallback"
             _DEVICE = None
             print(f"[embed] WARNING: model load failed: {e}")
-            print(f"[embed] falling back to hash pseudo-embedding (no semantics)")
+            print("[embed] falling back to hash pseudo-embedding (no semantics)")
 
 
 def encode(text):

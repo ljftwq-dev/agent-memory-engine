@@ -8,7 +8,9 @@ Regenerate:
     python docs/make_social_card.py
 """
 import os
+
 import matplotlib
+
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
@@ -84,7 +86,7 @@ base_y = 12
 # baseline
 ax.plot([74, 116], [base_y, base_y], color=DIVIDER, lw=1.2)
 
-for x, v, c, lab in zip(xs, vals, colors, labels):
+for x, v, c, lab in zip(xs, vals, colors, labels, strict=True):
     h = (v - 0.80) * 175          # zoom in on the 0.80-0.95 band
     p = FancyBboxPatch((x - bw / 2, base_y), bw, h,
                        boxstyle='round,pad=0.02,rounding_size=0.5',

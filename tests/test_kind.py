@@ -5,12 +5,15 @@ Lessons (error) used to decay like ordinary episodes and get purged, so they
 were exiled to hand-maintained notes outside the engine. These tests pin the
 typology that lets lessons live IN the engine.
 """
+import sqlite3
+from datetime import datetime
+
 import pytest
 
 from engine import db, embed
 from engine.forget import PROTECTED_KINDS, decay_all
 from engine.recall import recall
-from engine.remember import KINDS, KIND_DEFAULT_TAU, remember
+from engine.remember import KIND_DEFAULT_TAU, KINDS, remember
 
 
 def _get_row(rowid):
@@ -85,20 +88,43 @@ def test_merge_keeps_stronger_existing_kind():
 
 
 def test_migration_adds_kind_column():
+    """An episodic table from before the typology (no ``kind`` column) gets it
+    added by init_db, and the old row then reads as a plain episode.
+
+    (The previous version skipped whenever the column was already there -
+    i.e. always, on a fresh schema - so the migration was never exercised.)
+    """
+    now = datetime.now().isoformat(timespec="seconds")
     conn = db.get_conn()
     try:
-        cols_before = {r["name"] for r in conn.execute("PRAGMA table_info(episodic)")}
+        conn.execute("DROP TABLE IF EXISTS episodic")
+        conn.execute("""CREATE TABLE episodic (
+            rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL, topic TEXT NOT NULL, summary TEXT NOT NULL,
+            raw TEXT, strength REAL DEFAULT 1.0, tau REAL DEFAULT 7.0,
+            last_recall_ts TEXT, created_ts TEXT NOT NULL, session_id TEXT
+        )""")
+        conn.execute(
+            "INSERT INTO episodic (ts, topic, summary, raw, created_ts) "
+            "VALUES (?, 't', 'kind migration test summary', NULL, ?)", (now, now))
+        conn.commit()
     finally:
         conn.close()
-    if "kind" in cols_before:
-        pytest.skip("kind column already present (fresh schema)")
+
+    def cols():
+        c = db.get_conn()
+        try:
+            return {r["name"] for r in c.execute("PRAGMA table_info(episodic)")}
+        finally:
+            c.close()
+
+    assert "kind" not in cols()
+    with pytest.raises(sqlite3.OperationalError):
+        decay_all()                         # the decay SELECT names `kind`
     db.init_db(dim=embed.dim())
-    conn = db.get_conn()
-    try:
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(episodic)")}
-    finally:
-        conn.close()
-    assert "kind" in cols
+    assert "kind" in cols()
+    # the pre-typology row is an ordinary episode: decayed like any other
+    assert decay_all() == {"total": 1, "decayed": 1, "purged": 0, "kept": 0}
 
 
 def test_recall_returns_kind():

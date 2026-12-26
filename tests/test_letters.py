@@ -50,7 +50,7 @@ def test_oversized_letter_rejected_not_truncated():
     with pytest.raises(ValueError):
         write_letter("x" * (MAX_LETTER_CHARS + 1))
     assert read_recent(n=10) == [] or all(
-        l["body"] != "x" * MAX_LETTER_CHARS for l in read_recent(n=10))
+        letter["body"] != "x" * MAX_LETTER_CHARS for letter in read_recent(n=10))
 
 
 def test_multiple_letters_per_day_allowed():
