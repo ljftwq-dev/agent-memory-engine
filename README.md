@@ -167,6 +167,17 @@ With `AME_API_TOKEN` set, every endpoint requires the `Authorization: Bearer`
 header — except `/health` and `/metrics`, which stay open so health checks
 keep working.
 
+The MCP proxy (`agent-memory-mcp`) is a separate process: pass it the same
+`AME_API_TOKEN` in the MCP server's `env` block and it forwards the header.
+Without it every tool answers `engine HTTP server answered 401 Unauthorized`.
+
+### Read-only mode
+
+`python -m engine.server --read-only` answers 403 to every POST endpoint, and
+the GET endpoints that normally write as a side effect (`/recall` refreshes
+strength/τ, `/engram/lookup` and `/bootstrap` bump hit counters) become pure
+reads — for a dashboard or an inspection port over a DB another process owns.
+
 ### Concurrency model
 
 One server process; writes are serialized in-process (SQLite + the vec0 index

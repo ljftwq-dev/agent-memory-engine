@@ -20,7 +20,6 @@ import sqlite_vec
 
 from . import config
 
-
 # Serializes every write within one process. The HTTP server is threaded
 # (ThreadingHTTPServer), and SQLite + the vec0 virtual table are NOT safe under
 # concurrent writes from multiple threads - the dedup-read-then-write race in
@@ -58,10 +57,11 @@ def get_conn(db_path=None):
     return conn
 
 
-def init_db(dim=None, force=False):
+def init_db(dim=None, force=False, rebuild_fts=True):
     """Initialize schema. ``force=True`` drops existing tables (dev reset).
 
-    Returns the dimension in use.
+    Returns the dimension in use. ``rebuild_fts=False`` keeps an existing
+    FTS5 index as is (the read-only server must not write at startup).
     """
     dim = dim or config.embed_dim()
     conn = get_conn()
@@ -106,7 +106,7 @@ def init_db(dim=None, force=False):
             "CREATE INDEX IF NOT EXISTS idx_session_updated ON session(updated_ts)"
         )
         if fts5_available():
-            init_fts(conn)
+            init_fts(conn, rebuild=rebuild_fts)
         conn.commit()
         return dim
     finally:
@@ -182,14 +182,21 @@ def fts5_available():
     return _FTS5_AVAILABLE
 
 
-def init_fts(conn):
+def init_fts(conn, rebuild=True):
     """Create the FTS5 external-content index over episodic + sync triggers.
 
     Idempotent. No-op if FTS5 is unavailable. Safe to call on every init_db.
-    Drops and rebuilds the index each time (cheap; also re-applies the CJK
-    expansion to existing rows after upgrades).
+    With ``rebuild=True`` (default) drops and rebuilds the index each time
+    (cheap; also re-applies the CJK expansion to existing rows after
+    upgrades). With ``rebuild=False`` an existing index is left untouched,
+    so a caller that must not write (``server --read-only``) still gets the
+    table created when it is missing and nothing rewritten when it exists.
     """
     if not fts5_available():
+        return
+    if not rebuild and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'"
+    ).fetchone():
         return
     conn.executescript("""
         DROP TRIGGER IF EXISTS episodic_fts_ai;
@@ -427,4 +434,6 @@ if __name__ == "__main__":
     d = init_db(force=force)
     print(f"DB ready at: {config.db_path()}")
     print(f"vector dim: {d}")
-    print(f"fts5: {'available' if fts5_available() else 'unavailable (BM25 fallback = pure Python)'}")
+    fts = ("available" if fts5_available()
+           else "unavailable (BM25 fallback = pure Python)")
+    print(f"fts5: {fts}")

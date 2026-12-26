@@ -5,6 +5,11 @@ Uses the standard library http.server (no FastAPI/Flask dependency).
 Default bind: 127.0.0.1:8765 (localhost only, safe).
 Auth: set AME_API_TOKEN to require "Authorization: Bearer <token>" on every
 endpoint except /health and /metrics (issue #4).
+Read-only (--read-only): every POST endpoint answers 403, and the GET
+endpoints that normally write as a side effect (/recall updates strength and
+tau, /engram/lookup and /bootstrap bump directory hit counters) stop doing
+so. Stored memories never change; lazy tables that do not exist yet may
+still be created (empty) on first use.
 
 Endpoints:
   GET  /health              service status (embed mode/dim, reranker, db path, llm on/off)
@@ -45,13 +50,12 @@ import time
 import traceback
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
 from . import config, db, embed, reranker, social
+from .forget import decay_all
 from .recall import recall as do_recall
 from .remember import remember as do_remember
-from .forget import decay_all
-
 
 # Social tables are created lazily on first social-endpoint access, so
 # deployments that never touch the social layer keep a pristine DB.
@@ -237,9 +241,14 @@ def search_keyword(q, k=5):
 
 class Handler(BaseHTTPRequestHandler):
     _READ_ONLY = False
+    # Every POST endpoint mutates stored data, so --read-only refuses all of
+    # them (403). Keep in sync with do_POST: tests/test_readonly.py parses the
+    # handler and fails if a POST route is missing here (/letter/write and
+    # /engram/upsert once were).
     WRITE_PATHS = {"/remember", "/forget",
                    "/session/register", "/session/heartbeat", "/session/finish",
-                   "/social/fan", "/social/mood"}
+                   "/social/fan", "/social/mood",
+                   "/letter/write", "/engram/upsert"}
 
     def _send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
@@ -380,7 +389,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     k = 3
                 from . import engram as _engram
-                results = _engram.lookup(q, top_k=k)
+                results = _engram.lookup(q, top_k=k,
+                                         update_hits=not self._READ_ONLY)
                 self._send(200, {"ok": True, "query": q, "count": len(results),
                                  "engrams": results})
                 return
@@ -402,7 +412,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     mc = 3000
                 from . import bootstrap as _bootstrap
-                text, stats = _bootstrap.build_pack(max_chars=mc)
+                text, stats = _bootstrap.build_pack(
+                    max_chars=mc, update_hits=not self._READ_ONLY)
                 self._send(200, {"ok": True, "stats": stats, "pack": text})
                 return
 
@@ -653,11 +664,14 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--read-only", action="store_true",
-                        help="disable write endpoints (dashboard view-only)")
+                        help="refuse every write endpoint (403); GET endpoints "
+                             "never update strength/tau or directory hit counters")
     args = parser.parse_args()
 
     Handler._READ_ONLY = args.read_only
-    db.init_db(dim=embed.dim())
+    # Read-only: don't rebuild the FTS index at startup (an existing index is
+    # left exactly as it is).
+    db.init_db(dim=embed.dim(), rebuild_fts=not args.read_only)
     with _STATS_LOCK:
         _STATS["started_ts"] = time.time()
     if config.backup_enable():
