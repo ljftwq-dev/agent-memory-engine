@@ -112,6 +112,21 @@ KIND_DEFAULT_TAU = {
 KIND_RANK = {k: i for i, k in enumerate(KINDS)}
 
 
+def grow_tau(tau, floor=0.0, cap=0.0):
+    """tau after one reinforcement: ``tau * 1.5`` (NULL -> the 7-day table
+    default), never below ``floor`` (the kind default on a merge) and, when
+    ``cap`` > 0, never above it (``AME_TAU_MAX_DAYS``; 0 = unlimited, the
+    historical behavior). Uncapped, ~20 recalls take a 7-day tau past 30
+    years, so a hot memory effectively never fades. A cap also pulls an
+    already overgrown value back down to the cap on its next reinforcement."""
+    grown = (tau or 7.0) * 1.5
+    if floor:
+        grown = max(grown, floor)
+    if cap > 0:
+        grown = min(grown, cap)
+    return grown
+
+
 def _cap_raw(text, limit=MAX_RAW_CHARS):
     """Cap stored raw text at ``limit`` chars, keeping the newest tail.
 
@@ -173,7 +188,7 @@ def remember(topic, summary, raw=None, ts=None,
                 try:
                     row = conn.execute(
                         "SELECT v.rowid AS rowid, v.distance AS distance, "
-                        "e.raw AS raw, e.kind AS kind "
+                        "e.raw AS raw, e.kind AS kind, e.tau AS tau "
                         "FROM episodic_vec v "
                         "JOIN episodic e ON e.rowid = v.rowid "
                         "WHERE v.embedding MATCH ? AND v.k = 1 "
@@ -195,13 +210,15 @@ def remember(topic, summary, raw=None, ts=None,
                         # cap AFTER concatenation: the merge path is the one
                         # that grows unboundedly across calls
                         new_raw = _cap_raw(new_raw)
+                        new_tau = grow_tau(row["tau"], KIND_DEFAULT_TAU[merged_kind],
+                                           config.tau_max_days())
                         conn.execute(
                             "UPDATE episodic SET ts = ?, topic = ?, summary = ?, "
                             "raw = ?, strength = 1.0, kind = ?, "
-                            "tau = MAX(COALESCE(tau, 7.0) * 1.5, ?), session_id = ? "
+                            "tau = ?, session_id = ? "
                             "WHERE rowid = ?",
                             (ts, topic, summary, new_raw, merged_kind,
-                             KIND_DEFAULT_TAU[merged_kind], session_id, rid),
+                             new_tau, session_id, rid),
                         )
                         conn.execute("DELETE FROM episodic_vec WHERE rowid = ?", (rid,))
                         conn.execute(

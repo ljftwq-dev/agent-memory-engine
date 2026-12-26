@@ -6,10 +6,13 @@
   in CI without downloading BGE-m3.
 - Disables LLM summarization.
 """
+import json
 import os
 import sys
 import tempfile
 import threading
+import urllib.error
+import urllib.request
 
 # Make the repo root importable so `from engine import ...` works.
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -30,7 +33,7 @@ os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 import pytest  # noqa: E402
 
-from engine import db, embed  # noqa: E402
+from engine import db, embed, server  # noqa: E402
 
 
 class LockProbe:
@@ -92,6 +95,43 @@ def commit_log(monkeypatch, lock_probe):
     monkeypatch.setattr(db, "get_conn",
                         lambda *a, **k: _ConnProxy(real_get_conn(*a, **k)))
     return log
+
+
+class _Http:
+    """Client for a live handler: ``http(path, method=, data=, headers=)``
+    returns ``(status, headers, body)``; ``http.json(...)`` parses the body.
+    HTTP errors (4xx/5xx) are returned, not raised."""
+
+    def __init__(self, base):
+        self.base = base
+
+    def __call__(self, path, method="GET", data=None, headers=None):
+        req = urllib.request.Request(self.base + path, method=method,
+                                     headers=headers or {})
+        if data is not None:
+            req.data = json.dumps(data).encode("utf-8")
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def json(self, path, method="GET", data=None, headers=None):
+        status, _, body = self(path, method=method, data=data, headers=headers)
+        return status, json.loads(body.decode("utf-8"))
+
+
+@pytest.fixture()
+def http_server():
+    """A real handler on an ephemeral port, default config (no token, writable)."""
+    srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield _Http(f"http://127.0.0.1:{srv.server_address[1]}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 # Lazy-init domain tables live outside init_db's force-reset (which only
 # drops the core episodic/session tables), so tests must drop them here or

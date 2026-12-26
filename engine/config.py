@@ -30,6 +30,10 @@ DEFAULTS = {
     "BACKUP_KEEP": "5",          # keep only the newest N backups
     "SESSION_TIMEOUT_HOURS": "2",  # session goes stale after this long w/o heartbeat
     "JIEBA_WORDS": "",            # comma-separated extra words for jieba (domain terms)
+    "RECALL_UPDATE": "1",         # 1 = GET /recall refreshes strength/tau unless ?update=0
+    "TAU_MAX_DAYS": "0",          # cap for tau (days); 0 = unlimited
+    "CORS_ORIGIN": "",            # Access-Control-Allow-Origin; empty = none, "*" = old
+    "DEBUG_ERRORS": "0",          # 1 = include the Python traceback in HTTP 500 bodies
 }
 
 _loaded = False
@@ -167,6 +171,39 @@ def backup_keep():
 
 def session_timeout_hours():
     return float(get("SESSION_TIMEOUT_HOURS"))
+
+
+def recall_update_default():
+    """Whether GET /recall refreshes strength/tau when the request does not
+    say (``?update=0/1``). On by default - that reinforcement is the
+    use-it-or-lose-it design. Turn it off for a deployment where recall
+    traffic is not "the agent using a memory" (monitoring, dashboards)."""
+    return get("RECALL_UPDATE") in ("1", "true", "yes", "on")
+
+
+def tau_max_days():
+    """Upper bound for tau in days; 0 (default) means unlimited.
+
+    Every recall multiplies tau by 1.5 and nothing capped it, so a memory
+    recalled ~20 times kept a tau of years and effectively never faded."""
+    return max(float(get("TAU_MAX_DAYS")), 0.0)
+
+
+def cors_origin():
+    """Value for ``Access-Control-Allow-Origin``, or None for no CORS header.
+
+    Empty (default) = same-origin only: the server is a localhost API, and
+    with ``*`` any web page the user visits could read it and POST to it.
+    The bundled dashboard is served from this origin and needs no CORS.
+    Set an origin such as ``http://localhost:3000``, or ``*`` for the
+    previous behavior."""
+    return (get("CORS_ORIGIN") or "").strip() or None
+
+
+def debug_errors():
+    """1 = echo the Python traceback in HTTP 500 bodies (local debugging).
+    Off by default: it exposes file paths and source to the caller."""
+    return get("DEBUG_ERRORS") in ("1", "true", "yes", "on")
 
 
 def jieba_words():

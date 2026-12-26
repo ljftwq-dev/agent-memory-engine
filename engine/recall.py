@@ -36,6 +36,7 @@ from datetime import datetime
 import sqlite_vec
 
 from . import config, db, embed
+from .remember import grow_tau
 
 _RRF_K = 60  # standard RRF constant
 
@@ -232,12 +233,13 @@ def recall(query, top_k=3, threshold=None, update=False, min_strength=None,
 
         if update and results:
             now_iso = now.isoformat(timespec="seconds")
+            tau_cap = config.tau_max_days()
             with db.WRITE_LOCK:
                 for r in results:
                     conn.execute(
                         "UPDATE episodic SET last_recall_ts = ?, "
-                        "strength = 1.0, tau = COALESCE(tau, 7.0) * 1.5 WHERE rowid = ?",
-                        (now_iso, r["rowid"]),
+                        "strength = 1.0, tau = ? WHERE rowid = ?",
+                        (now_iso, grow_tau(r.get("tau"), cap=tau_cap), r["rowid"]),
                     )
                 conn.commit()
         return results

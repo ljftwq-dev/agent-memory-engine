@@ -36,7 +36,7 @@ _Web 仪表盘——召回查询、浏览最近记忆、查看多 agent 实时�
 | **交叉编码器重排（可选）** | 混合融合之后，用一个 cross-encoder（bge-reranker-v2-m3）对 `(query, candidate)` 对重新打分——经典的两阶段 IR 模式（廉价宽召回 → 精确重排）。默认关闭；模型没加载会优雅跳过。用 `AME_RERANKER_ENABLE=1` 开启。 |
 | **多 agent 协同** | 各会话注册自己当前的任务，兄弟会话通过 `GET /sessions/active` 看到“谁在干什么”。一个先做完的 agent 能直接接手兄弟会话的未竟工作，省去你写交接文档。 |
 | **LLM 摘要** | 可选地在 embedding 之前把每个回合浓缩成一句语义话（比原始对话检索效果更好）。没配 LLM 时自动回退到原文。 |
-| **艾宾浩斯衰减** | 经常被召回的记忆衰减更慢（每次召回 `τ *= 1.5`），长期不用的自然淡出。用进废退，不需要 RL 训练。 |
+| **艾宾浩斯衰减** | 经常被召回的记忆衰减更慢（每次召回 `τ *= 1.5`，可用 `AME_TAU_MAX_DAYS` 设上限），长期不用的自然淡出。用进废退，不需要 RL 训练。 |
 | **单个 SQLite 文件** | 结构化数据 + 向量索引都在一个 `.db` 里。不需要单独的向量服务器、不跑额外进程——直接拷文件即可。 |
 | **agent 与 LLM 无关** | 纯 HTTP。默认 embedder 是 BGE-m3（本地、免费）；LLM 摘要支持任何 OpenAI 兼容端点（GLM / OpenAI / Ollama）。 |
 
@@ -92,7 +92,7 @@ irm https://raw.githubusercontent.com/ljftwq-dev/agent-memory-engine/main/instal
 
 引擎有两种工作模式：
 
-- **没装 embedding 模型** → 自动哈希兜底（确定性、可复现、*无真实语义*）。适合试 API，召回质量不行。想要真实语义就装 `[embed]` 扩展（BGE-m3）。
+- **没装 embedding 模型** → 自动哈希兜底（确定性、可复现、*无真实语义*）。适合试 API，召回质量不行。想要真实语义就装 `[embed]` 扩展（BGE-m3）。这种状态下存进去的记忆会一直带着哈希向量；等真模型装好后，`python -m engine.reembed` 能把它们列出来（服务启动时也会打印数量），加 `--fix` 重新嵌入。
 - **装了 BGE-m3** → 完整的多语言语义 embedding。
 
 任何 agent 都通过 HTTP 和它对话：
@@ -136,6 +136,12 @@ MCP 代理（`agent-memory-mcp`）是另一个进程：要在它的 `env` 里传
 `AME_API_TOKEN`，它才会带上这个头。不传的话每个工具都会返回
 `engine HTTP server answered 401 Unauthorized`。
 
+这个 token 是什么、不是什么：一个共享的静态密钥，以明文头发送。在
+localhost 上这足够了；它**不是**按用户区分的，而且这里的 HTTP 没有 TLS——
+超出本机范围的访问应放在 TLS 反向代理或隧道后面。MCP 代理走 stdio，根本
+不带 `Authorization`：它的安全边界就是启动它的进程（你的 IDE）。绑定非回环
+地址又没设 token 时，启动会打印警告。
+
 ### 只读模式
 
 `python -m engine.server --read-only` 对所有 POST 端点返回 403，并且原本带写副作用的
@@ -144,7 +150,14 @@ GET 端点（`/recall` 刷新 strength/τ、`/engram/lookup` 与 `/bootstrap` �
 
 ### 并发模型
 
-单服务进程；写操作在进程内串行（SQLite + vec0 索引不支持并发写），读操作多线程并发。连接以 WAL 模式 + 5 秒 `busy_timeout` 打开：并发读不会被写阻塞，偶发的跨进程访问（比如 MCP stdio 服务读同一个 DB 文件）也能优雅降级，而不是直接抛 `database is locked`。
+一个服务进程独占数据库文件。进程内每次写操作只拿一次进程内锁，并且**在锁内提交**：
+写者排队，读者（多线程）不会被写者阻塞；连接使用 WAL 模式。
+
+5 秒 `busy_timeout` 只兜得住来自其他进程的**短时**争用：各个 CLI
+（`python -m engine.remember`、`engine.forget` 等）是独立进程，写的时候没有这把锁。
+如果服务端恰好持有数据库超过 5 秒，这时落下的 CLI 写入会报 `database is locked`——
+数据不会损坏，重试即可。不要在同一个文件上跑两个服务。MCP 代理**不是**第二个写者：
+它是 stdio→HTTP 代理，从不打开数据库。
 
 想要 LLM 摘要？在 `.env` 里设 `AME_LLM_BASE_URL` + `AME_LLM_API_KEY`（任何 OpenAI 兼容端点）。留空就是一个纯检索引擎——照样完全可用。
 
@@ -205,7 +218,7 @@ agent-memory-engine/
 **解法（宽进严出）**：
 1. **门控只杀纯噪声**（distance > threshold）。混合模式下 BM25 命中可绕过门控。
 2. **融合 + 重排决定相关性**：混合模式下相关性 = RRF 融合后的 vector + BM25 排名；否则 `sim = 1 - distance`。如果开了 cross-encoder 重排，用它精确的 `(query, candidate)` 分数替换该相关性。最终 `score = α·strength + (1-α)·相关性`，取 top-k。
-3. **`strength` 是轻量级 Utility**：艾宾浩斯 `exp(-Δt/τ)`，每次召回 `τ *= 1.5`。常被召回的记忆保持强健。这替代了 MemRL 的 Q 值，且不需要奖励数据。
+3. **`strength` 是轻量级 Utility**：艾宾浩斯 `exp(-Δt/τ)`，每次召回 `τ *= 1.5`（默认无上限，`AME_TAU_MAX_DAYS` 可设上限）。常被召回的记忆保持强健。这替代了 MemRL 的 Q 值，且不需要奖励数据。
 4. **不上完整 RL**：对话没有干净的奖励信号；编一个代理奖励带来的噪声比 Q 值本身还大。
 
 完整论述：[`docs/design.md`](docs/design.md)。
@@ -236,6 +249,10 @@ agent-memory-engine/
 | `AME_BACKUP_INTERVAL_HOURS` | `6` | 快照频率 |
 | `AME_BACKUP_KEEP` | `5` | 只保留最新的 N 份备份 |
 | `AME_SESSION_TIMEOUT_HOURS` | `2` | 会话超过此时长无心跳即判为过期 |
+| `AME_RECALL_UPDATE` | `1` | `GET /recall` 是否刷新 strength/τ，请求里 `?update=0` 可单独关闭（`0` = 召回永不强化） |
+| `AME_TAU_MAX_DAYS` | `0` | τ 的上限（天）；`0` = 不设上限（历史行为） |
+| `AME_CORS_ORIGIN` | （空） | `Access-Control-Allow-Origin`，给另一个源上的浏览器 UI 用；空 = 仅同源，`*` = 任意页面 |
+| `AME_DEBUG_ERRORS` | `0` | `1` = 在 HTTP 500 响应体里带上 Python traceback |
 
 ---
 

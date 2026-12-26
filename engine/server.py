@@ -42,6 +42,7 @@ Run:
 """
 import argparse
 import hmac
+import ipaddress
 import json
 import os
 import sys
@@ -239,6 +240,48 @@ def search_keyword(q, k=5):
         conn.close()
 
 
+def _as_bool(value, default=False):
+    """JSON booleans as-is; the strings "1/true/yes/on" and "0/false/no/off"
+    (what shells and query strings send) parsed; anything else -> ``default``.
+
+    ``/forget`` once did ``bool(data.get("purge"))``, so the string
+    ``"false"`` purged - bool("false") is True.
+    """
+    if value is None:
+        return default
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("1", "true", "yes", "on"):
+            return True
+        if v in ("0", "false", "no", "off", ""):
+            return False
+        return default
+    return bool(value)
+
+
+def _is_loopback(host):
+    """True for 127.0.0.1 / ::1 / localhost (any 127.x.x.x)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def insecure_bind_warning(host):
+    """The warning text for binding a non-loopback address without
+    AME_API_TOKEN, or None. Nothing outside the machine should be able to
+    reach an unauthenticated memory API - anyone on the network could then
+    read and rewrite the memories."""
+    if _is_loopback(host) or config.api_token():
+        return None
+    return (f"!! WARNING: listening on {host} WITHOUT AME_API_TOKEN - anyone who can "
+            "reach this port can read and rewrite the memory DB.\n"
+            "             Publish to localhost only (e.g. docker -p 127.0.0.1:8765:8765) "
+            "or set AME_API_TOKEN.")
+
+
 class Handler(BaseHTTPRequestHandler):
     _READ_ONLY = False
     # Every POST endpoint mutates stored data, so --read-only refuses all of
@@ -250,17 +293,37 @@ class Handler(BaseHTTPRequestHandler):
                    "/social/fan", "/social/mood",
                    "/letter/write", "/engram/upsert"}
 
+    def _cors_headers(self):
+        """Access-Control-Allow-* only when AME_CORS_ORIGIN is configured.
+        Default is none: the bundled dashboard is same-origin, and with ``*``
+        any web page the user visits could read this API and POST to it."""
+        origin = config.cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
     def _send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
     def _err(self, code, msg):
         self._send(code, {"ok": False, "error": msg})
+
+    def _internal_error(self, e):
+        """500. The traceback always goes to the server log; it is echoed to
+        the caller only with AME_DEBUG_ERRORS=1 (it exposes paths and code,
+        and the API may be reachable from other machines)."""
+        self.log_message("error:\n%s", traceback.format_exc())
+        body = {"ok": False, "error": str(e) or type(e).__name__}
+        if config.debug_errors():
+            body["traceback"] = traceback.format_exc()
+        self._send(500, body)
 
     def _auth_reject(self, path):
         """Issue #4: if AME_API_TOKEN is set and the request carries no valid
@@ -275,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("WWW-Authenticate", 'Bearer realm="agent-memory-engine"')
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._cors_headers()
         self.end_headers()
         self.wfile.write(body)
         return True
@@ -290,9 +353,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self._cors_headers()
         self.end_headers()
 
     def do_GET(self):
@@ -341,7 +402,12 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError):
                     self._err(400, "invalid 'k' (must be an integer)")
                     return
-                do_update = qs.get("update", ["true"])[0].lower() in ("1", "true", "yes")
+                # absent => the configured default (on: recall reinforcement is
+                # the use-it-or-lose-it design; AME_RECALL_UPDATE=0 turns it
+                # off for deployments where recall traffic is not "the agent
+                # using a memory")
+                do_update = _as_bool(qs.get("update", [None])[0],
+                                     config.recall_update_default())
                 if self._READ_ONLY:
                     do_update = False  # read-only mode must never mutate memory strength/tau
                 # ?rerank=1/0 overrides the config default for this request;
@@ -474,8 +540,7 @@ class Handler(BaseHTTPRequestHandler):
 
             self._err(404, f"unknown path: {url.path}")
         except Exception as e:
-            self._send(500, {"ok": False, "error": str(e),
-                             "traceback": traceback.format_exc()})
+            self._internal_error(e)
 
     def do_POST(self):
         url = urlparse(self.path)
@@ -495,12 +560,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not topic or not summary:
                     self._err(400, "missing 'topic' or 'summary'")
                     return
-                dedup = data.get("dedup", True)
-                if isinstance(dedup, str):
-                    dedup = dedup.lower() in ("1", "true", "yes")
-                summarize = data.get("summarize", True)
-                if isinstance(summarize, str):
-                    summarize = summarize.lower() in ("1", "true", "yes")
+                dedup = _as_bool(data.get("dedup"), True)
+                summarize = _as_bool(data.get("summarize"), True)
                 kind = data.get("kind") or "episode"
                 from .remember import KINDS
                 if kind not in KINDS:
@@ -550,8 +611,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if url.path == "/forget":
-                purge = bool(data.get("purge", False))
-                threshold = float(data.get("threshold", 0.05))
+                # string booleans parse as booleans: {"purge": "false"} must
+                # not purge (bool("false") is True - it used to)
+                purge = _as_bool(data.get("purge"), False)
+                try:
+                    threshold = float(data.get("threshold", 0.05))
+                except (TypeError, ValueError):
+                    self._err(400, "invalid 'threshold' (must be a number)")
+                    return
                 r = decay_all(threshold=threshold, purge=purge)
                 _bump(forgets=1)
                 _set_stat("last_forget_purged", r.get("purged"))
@@ -636,8 +703,7 @@ class Handler(BaseHTTPRequestHandler):
 
             self._err(404, f"unknown path: {url.path}")
         except Exception as e:
-            self._send(500, {"ok": False, "error": str(e),
-                             "traceback": traceback.format_exc()})
+            self._internal_error(e)
 
     def log_message(self, fmt, *args):
         ts = datetime.now().strftime("%H:%M:%S")
@@ -662,7 +728,11 @@ def _backup_loop():
 def main():
     parser = argparse.ArgumentParser(description="Agent Memory Engine HTTP server")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="bind address (default: localhost only). Binding a "
+                             "non-loopback address without AME_API_TOKEN prints a "
+                             "warning: anyone who can reach the port can rewrite "
+                             "the memories")
     parser.add_argument("--read-only", action="store_true",
                         help="refuse every write endpoint (403); GET endpoints "
                              "never update strength/tau or directory hit counters")
@@ -681,6 +751,13 @@ def main():
     print("  Agent Memory Engine", flush=True)
     print("=" * 60, flush=True)
     print(f"  listening   : http://{args.host}:{args.port}", flush=True)
+    warn = insecure_bind_warning(args.host)
+    if warn:
+        # Before the model load, flushed: whoever started this sees it even if
+        # the first start takes minutes.
+        print("!" * 60, flush=True)
+        print(warn, flush=True)
+        print("!" * 60, flush=True)
     # Print BEFORE the model load: on a first start the load includes a ~2.3GB
     # model download (minutes). Without this line the log looks dead meanwhile.
     print("  loading embedding model (first run downloads ~2.3GB)...", flush=True)
@@ -706,7 +783,7 @@ def main():
     print("    POST /session/register   {session_id, task}")
     print("    POST /session/heartbeat  {session_id, progress?, task?}")
     print("    POST /session/finish     {session_id, result?}")
-    print("=" * 60)
+    print("=" * 60, flush=True)
     if _mode == "hash-fallback":
         # Interrupted 'pip install [all]' leaves the package importable but
         # sentence-transformers missing; the engine still runs on pseudo-random
@@ -715,8 +792,24 @@ def main():
         print("  !! WARNING: hash-fallback embedding - memories have NO semantics")
         print("  Likely cause: '[all]' extras missing or a pip install was interrupted.")
         print('  Fix: python -m pip install --force-reinstall "agent-memory-engine-ljf[all]"')
-        print("!" * 60)
-    print("  Ctrl+C to stop\n")
+        print("!" * 60, flush=True)
+    else:
+        # The real model is up. Memories stored while it was down carry hash
+        # vectors and sit in the index as noise (BM25-only); say how many,
+        # and how to repair them. Advisory: a failing scan must not stop the
+        # server from starting.
+        try:
+            stale = embed.hash_embedded_rowids()
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"[startup] hash-embedded scan failed: {e!r}\n")
+            stale = []
+        if stale:
+            print("!" * 60, flush=True)
+            print(f"  !! WARNING: {len(stale)} memories were stored with hash-fallback vectors")
+            print("  (no semantic neighbors; only keyword recall finds them). Repair:")
+            print("      python -m engine.reembed --fix")
+            print("!" * 60, flush=True)
+    print("  Ctrl+C to stop\n", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
