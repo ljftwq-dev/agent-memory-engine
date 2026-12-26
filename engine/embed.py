@@ -139,6 +139,35 @@ def _hash_encode(text, dim=None):
     return v
 
 
+def hash_embedded_rowids():
+    """Rowids whose stored vector is exactly the hash-fallback vector of their
+    summary - memories stored while the real model was unavailable (the
+    interrupted-install case). They sit in the index as noise: no semantic
+    neighbors, only BM25 can find them. Exact byte comparison, so a real
+    embedding is never mistaken for one.
+
+    Read-only. Feeds the startup warning and ``python -m engine.reembed``.
+    """
+    import sqlite_vec
+
+    from . import db
+
+    conn = db.get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT e.rowid AS rowid, e.summary AS summary, v.embedding AS embedding "
+            "FROM episodic e JOIN episodic_vec v ON v.rowid = e.rowid").fetchall()
+    finally:
+        conn.close()
+    hits = []
+    for r in rows:
+        blob = r["embedding"]
+        dim = len(blob) // 4
+        if blob == sqlite_vec.serialize_float32(_hash_encode(r["summary"], dim)):
+            hits.append(r["rowid"])
+    return hits
+
+
 def dim():
     """Actual vector dim: read from the loaded model, else the configured default."""
     if _MODEL is not None:
