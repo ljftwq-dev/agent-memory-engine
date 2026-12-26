@@ -17,8 +17,8 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from engine import config, db, embed          # noqa: E402
-from engine.remember import remember          # noqa: E402
+from engine import config, db, embed  # noqa: E402
+from engine.remember import remember  # noqa: E402
 
 # Each entry is N days ago; resolved to a real ISO ts at seed() time.
 _SEED = [

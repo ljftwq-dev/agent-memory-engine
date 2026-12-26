@@ -8,10 +8,12 @@ Usage:
     python docs/make_architecture.py
 """
 import os
+
 import matplotlib
+
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 plt.rcParams['font.family'] = 'DejaVu Sans'
 
@@ -64,7 +66,8 @@ def label(x, y, text, fs=9, color='#5F6368', weight='bold', ha='left', style='no
 ax.text(50, 97.5, 'Agent Memory Engine — Architecture',
         ha='center', fontsize=20, weight='bold')
 ax.text(50, 94.3,
-        'Long-term memory for coding agents  ·  two-stage retrieval + gating  ·  single SQLite file',
+        'Long-term memory for coding agents  ·  two-stage retrieval + gating  ·  '
+        'single SQLite file',
         ha='center', fontsize=10.5, color='#5F6368')
 
 # ===== Agent Host =====
@@ -102,7 +105,7 @@ pipe_labels = [
 pipe_fill = [C_PIPE_F, C_PIPE2_F, C_PIPE2_F, C_PIPE2_F, C_SCORE_F]
 xs = [6, 24, 42, 60, 78]
 w = 16
-for x, (t, sub), fc in zip(xs, pipe_labels, pipe_fill):
+for x, (t, sub), fc in zip(xs, pipe_labels, pipe_fill, strict=True):
     box(x, 51, w, 10, fc, '#2C6FB0', '', lw=1.4)
     ax.text(x + w / 2, 57.5, t, ha='center', va='center',
             fontsize=9.5, color='white', weight='bold', linespacing=1.2)
@@ -115,7 +118,8 @@ ax.text(2, 56, 'query', fontsize=9, ha='right', va='center', style='italic')
 arrow(xs[4] + w, 56, xs[4] + w + 3.2, 56)
 ax.text(xs[4] + w + 3.5, 56, 'top-k', fontsize=9, va='center', style='italic')
 ax.text(50, 48.5,
-        'strength = exp(−Δt / τ)   ·   every recall does τ *= 1.5  (Ebbinghaus decay, no RL needed)',
+        'strength = exp(−Δt / τ)   ·   every recall does τ *= 1.5  '
+        '(Ebbinghaus decay, no RL needed)',
         ha='center', fontsize=8.8, color='#B45309', style='italic')
 
 # ----- WRITE paths -----

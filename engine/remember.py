@@ -12,7 +12,8 @@ Key features:
 
 CLI:
   python -m engine.remember -t "topic" -s "summary"
-  echo "long text" | python -m engine.remember -t "topic" -s "summary" --summarize --session-id oc-abc123
+  echo "long text" | python -m engine.remember -t "topic" -s "summary" \
+      --summarize --session-id oc-abc123
 """
 import argparse
 import json
@@ -24,7 +25,6 @@ from datetime import datetime
 import sqlite_vec
 
 from . import config, db, embed
-
 
 _SCHEMA_READY = False
 

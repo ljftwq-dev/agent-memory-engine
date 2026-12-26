@@ -27,8 +27,6 @@ CLI:
   python -m engine.letters read --n 5
 """
 import argparse
-import sqlite3
-import sys
 from datetime import datetime
 
 from . import db
@@ -164,9 +162,9 @@ def main():
         if not letters:
             print("(mailbox is empty)")
             return
-        for l in letters:
-            print(f"--- {l['day']} (written {l['written_ts']}) #{l['id']} ---")
-            print(l["body"])
+        for letter in letters:
+            print(f"--- {letter['day']} (written {letter['written_ts']}) #{letter['id']} ---")
+            print(letter["body"])
 
 
 if __name__ == "__main__":

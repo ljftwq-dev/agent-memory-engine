@@ -4,7 +4,6 @@ Run: pytest -q tests/test_safety.py
 """
 import os
 import threading
-import pytest
 
 from engine import config, db
 from engine.remember import remember

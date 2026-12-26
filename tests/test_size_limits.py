@@ -27,7 +27,7 @@ def _max_col_len(col):
 
 def test_merge_raw_capped():
     # identical summaries => vector distance 0 => every call merges into one row
-    for i in range(5):
+    for _ in range(5):
         rowid, action = remember("cap test", "identical summary for merge",
                                  raw=_long_text(4000))
     assert action == "merged"

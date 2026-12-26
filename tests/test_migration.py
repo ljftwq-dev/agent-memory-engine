@@ -5,10 +5,10 @@ recall crashes with ``no such column: e.session_id``. init_db must add it via
 ALTER TABLE so old DBs keep working.
 """
 import sqlite3
+from datetime import datetime
 
 import pytest
 import sqlite_vec
-from datetime import datetime
 
 from engine import db, embed
 from engine.recall import recall

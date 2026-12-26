@@ -35,7 +35,7 @@ import numpy as np
 
 from . import config, db
 from .engram import upsert as engram_upsert
-from .remember import KINDS, KIND_RANK
+from .remember import KIND_RANK, KINDS
 
 # single-link clustering threshold in L2 space (bge-m3, normalized):
 # near-duplicates merge at ~0.3 (dedup), same-topic chains at ~0.7-0.85.
@@ -117,7 +117,7 @@ def cluster(items, threshold=CLUSTER_THRESHOLD):
         members[i].extend(members[j])
         alive[j] = False
 
-    return [[items[k] for k in idx] for idx, a in zip(members, alive) if a]
+    return [[items[k] for k in idx] for idx, a in zip(members, alive, strict=True) if a]
 
 
 # ---------------------------------------------------------------------------

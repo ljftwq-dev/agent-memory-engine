@@ -8,9 +8,9 @@ Run:  pytest -q
 from datetime import datetime, timedelta
 
 from engine import config, db, embed
-from engine.remember import remember
-from engine.recall import recall, _strength_now
 from engine.forget import decay_all
+from engine.recall import _strength_now, recall
+from engine.remember import remember
 
 
 def test_remember_creates():
@@ -26,7 +26,7 @@ def test_recall_exact_match_returns_fields():
     assert len(results) == 1
     r = results[0]
     assert r["distance"] < 0.01          # identical text
-    assert set(["sim", "score", "strength_now", "topic", "summary"]).issubset(r.keys())
+    assert {"sim", "score", "strength_now", "topic", "summary"}.issubset(r.keys())
 
 
 def test_gate_filters_noise():
