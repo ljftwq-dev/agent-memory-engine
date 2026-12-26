@@ -198,43 +198,50 @@ def init_fts(conn, rebuild=True):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'"
     ).fetchone():
         return
-    conn.executescript("""
-        DROP TRIGGER IF EXISTS episodic_fts_ai;
-        DROP TRIGGER IF EXISTS episodic_fts_ad;
-        DROP TRIGGER IF EXISTS episodic_fts_au;
-        DROP TABLE IF EXISTS episodic_fts;
-    """)
-    conn.execute("""
-        CREATE VIRTUAL TABLE IF NOT EXISTS episodic_fts USING fts5(
-            topic, summary,
-            content='episodic', content_rowid='rowid',
-            tokenize='unicode61'
-        )
-    """)
     # Index side expands CJK runs to single chars (ame_fts_index, registered in
     # get_conn) so Chinese terms/phrases can actually match; the 'delete'
     # commands must receive the SAME expanded values that were indexed.
-    conn.executescript("""
-        CREATE TRIGGER episodic_fts_ai AFTER INSERT ON episodic BEGIN
+    #
+    # The whole rebuild is ONE transaction. BEGIN IMMEDIATE takes SQLite's
+    # write lock up front, so a writer in another process (a CLI call while
+    # the server runs) waits for it instead of slipping in between "triggers
+    # dropped" and "rows re-indexed" and ending up never indexed; and if the
+    # backfill fails midway everything rolls back and the previous index and
+    # triggers stay in place.
+    try:
+        conn.executescript("""
+            BEGIN IMMEDIATE;
+            DROP TRIGGER IF EXISTS episodic_fts_ai;
+            DROP TRIGGER IF EXISTS episodic_fts_ad;
+            DROP TRIGGER IF EXISTS episodic_fts_au;
+            DROP TABLE IF EXISTS episodic_fts;
+            CREATE VIRTUAL TABLE IF NOT EXISTS episodic_fts USING fts5(
+                topic, summary,
+                content='episodic', content_rowid='rowid',
+                tokenize='unicode61'
+            );
+            CREATE TRIGGER episodic_fts_ai AFTER INSERT ON episodic BEGIN
+                INSERT INTO episodic_fts(rowid, topic, summary)
+                VALUES (new.rowid, ame_fts_index(new.topic), ame_fts_index(new.summary));
+            END;
+            CREATE TRIGGER episodic_fts_ad AFTER DELETE ON episodic BEGIN
+                INSERT INTO episodic_fts(episodic_fts, rowid, topic, summary)
+                VALUES('delete', old.rowid, ame_fts_index(old.topic), ame_fts_index(old.summary));
+            END;
+            CREATE TRIGGER episodic_fts_au AFTER UPDATE ON episodic BEGIN
+                INSERT INTO episodic_fts(episodic_fts, rowid, topic, summary)
+                VALUES('delete', old.rowid, ame_fts_index(old.topic), ame_fts_index(old.summary));
+                INSERT INTO episodic_fts(rowid, topic, summary)
+                VALUES (new.rowid, ame_fts_index(new.topic), ame_fts_index(new.summary));
+            END;
             INSERT INTO episodic_fts(rowid, topic, summary)
-            VALUES (new.rowid, ame_fts_index(new.topic), ame_fts_index(new.summary));
-        END;
-        CREATE TRIGGER episodic_fts_ad AFTER DELETE ON episodic BEGIN
-            INSERT INTO episodic_fts(episodic_fts, rowid, topic, summary)
-            VALUES('delete', old.rowid, ame_fts_index(old.topic), ame_fts_index(old.summary));
-        END;
-        CREATE TRIGGER episodic_fts_au AFTER UPDATE ON episodic BEGIN
-            INSERT INTO episodic_fts(episodic_fts, rowid, topic, summary)
-            VALUES('delete', old.rowid, ame_fts_index(old.topic), ame_fts_index(old.summary));
-            INSERT INTO episodic_fts(rowid, topic, summary)
-            VALUES (new.rowid, ame_fts_index(new.topic), ame_fts_index(new.summary));
-        END;
-    """)
-    conn.execute(
-        "INSERT INTO episodic_fts(rowid, topic, summary) "
-        "SELECT rowid, ame_fts_index(topic), ame_fts_index(summary) FROM episodic"
-    )
-    conn.commit()
+                SELECT rowid, ame_fts_index(topic), ame_fts_index(summary) FROM episodic;
+            COMMIT;
+        """)
+    except sqlite3.Error:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 def fts5_search(conn, query, k):
