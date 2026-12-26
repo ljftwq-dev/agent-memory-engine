@@ -24,6 +24,19 @@ localhost-only HTTP server. The main risk surface is:
 - The embedding / reranker model loading path
 - The underlying `sqlite-vec` / SQLite stack
 
+What the built-in auth is, and is not:
+
+- `AME_API_TOKEN` is one shared secret checked on every endpoint. It is not
+  per-user, there are no scopes, and the HTTP server speaks plain HTTP - put
+  TLS in front (reverse proxy, tunnel) before reaching it from another
+  machine. Binding a non-loopback address without a token prints a warning
+  at startup.
+- The MCP proxy (`agent-memory-mcp`) talks stdio and simply forwards that
+  token. stdio has no `Authorization` header: its security boundary is the
+  process that launched it (your IDE), as with any stdio MCP server.
+- The API sends no CORS headers unless `AME_CORS_ORIGIN` names an origin, so
+  web pages in your browser cannot read it or POST to it by default.
+
 Anything that reaches a **remote service** you configure yourself (an
 embedding or LLM endpoint via `AME_LLM_BASE_URL`, etc.) is outside this
 project's scope — that's between you and your provider.

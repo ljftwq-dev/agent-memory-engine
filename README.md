@@ -53,7 +53,7 @@ LLM cost — pick by your constraint, not by star count._
 | **Cross-encoder rerank (optional)** | After hybrid fusion, a cross-encoder (bge-reranker-v2-m3) re-scores `(query, candidate)` pairs for precise relevance — the classic two-stage IR pattern (cheap wide recall → expensive precise rerank). Off by default; gracefully skipped if the model isn't loaded. Enable with `AME_RERANKER_ENABLE=1`. |
 | **Multi-agent collaboration** | Sessions register their current task; siblings see "who's doing what" via `GET /sessions/active`. A fast-finishing agent can pick up a sibling's in-progress work without you writing a handoff doc. |
 | **LLM summarization** | Optionally condenses each turn into a semantic sentence *before* embedding (better retrieval than raw dialogue). Falls back to raw text if no LLM is configured. |
-| **Ebbinghaus decay** | Frequently-recalled memories decay slower (`τ *= 1.5` per recall). Long-unused ones naturally fade. Use-it-or-lose-it, no RL training needed. |
+| **Ebbinghaus decay** | Frequently-recalled memories decay slower (`τ *= 1.5` per recall, optional ceiling `AME_TAU_MAX_DAYS`). Long-unused ones naturally fade. Use-it-or-lose-it, no RL training needed. |
 | **Single SQLite file** | Structured data + vector index in one `.db`. No separate vector server, no extra process - just copy the file. |
 | **Agent & LLM agnostic** | Plain HTTP. Default embedder is BGE-m3 (local, free); LLM summary uses any OpenAI-compatible endpoint (GLM / OpenAI / Ollama). |
 
@@ -128,6 +128,9 @@ The engine works in two modes:
 - **No embedding model installed** → automatic hash-fallback (deterministic,
   reproducible, *no real semantics*). Great for trying the API, bad for recall
   quality. To get real semantics install the `[embed]` extra (BGE-m3).
+  Memories stored in this state keep their hash vectors afterwards; once the
+  real model is back, `python -m engine.reembed` lists them (the server also
+  prints the count at startup) and `--fix` re-embeds them.
 - **BGE-m3 installed** → full multilingual semantic embeddings.
 
 Any agent talks to it over HTTP:
@@ -171,6 +174,14 @@ The MCP proxy (`agent-memory-mcp`) is a separate process: pass it the same
 `AME_API_TOKEN` in the MCP server's `env` block and it forwards the header.
 Without it every tool answers `engine HTTP server answered 401 Unauthorized`.
 
+What that token is — and is not: a single shared secret sent as a plain
+header. On localhost that is enough; the token is *not* per-user, and HTTP
+here has no TLS, so anything beyond localhost belongs behind a TLS reverse
+proxy or a tunnel. The MCP proxy speaks stdio, which carries no
+`Authorization` at all: its security boundary is the process that launched
+it (your IDE). Binding a non-loopback address without a token prints a
+warning at startup.
+
 ### Read-only mode
 
 `python -m engine.server --read-only` answers 403 to every POST endpoint, and
@@ -180,12 +191,17 @@ reads — for a dashboard or an inspection port over a DB another process owns.
 
 ### Concurrency model
 
-One server process; writes are serialized in-process (SQLite + the vec0 index
-are not safe under concurrent writes), reads run on all threads. Connections
-are opened in WAL mode with a 5 s `busy_timeout`, so concurrent readers never
-block behind a writer, and accidental cross-process access (e.g. the MCP
-stdio server against the same DB file) degrades gracefully instead of raising
-`database is locked`.
+One server process owns the database file. Inside it every write takes a
+single in-process lock and commits *inside* that lock, so writers queue and
+readers (all threads) never block behind a writer; connections use WAL mode.
+
+The 5 s `busy_timeout` only covers *short* contention from another process:
+the CLIs (`python -m engine.remember`, `engine.forget`, ...) are separate
+processes that write without that lock. A CLI write that lands while the
+server holds the database for longer than 5 s fails with `database is
+locked` — nothing is corrupted, retry. Do not run two servers on one file.
+The MCP proxy is **not** a second writer: it is a stdio→HTTP proxy and never
+opens the database.
 
 (Counters are process-local - they reset on server restart.)
 
@@ -260,7 +276,8 @@ close" ≠ "useful", so you shovel adjacent junk into the prompt.
 1. **Gate only kills pure noise** (distance > threshold). In hybrid mode, BM25 hits bypass the gate.
 2. **Fuse + rerank decides relevance**: in hybrid mode relevance = RRF-fused vector + BM25 rank; otherwise `sim = 1 - distance`. If the cross-encoder reranker is on, it replaces that relevance with a precise `(query, candidate)` score. Final `score = α·strength + (1-α)·relevance`, take top-k.
 3. **`strength` is lightweight utility**: Ebbinghaus `exp(-Δt/τ)`, where each
-   recall does `τ *= 1.5`. Frequently-recalled memories stay strong. This
+   recall does `τ *= 1.5` (uncapped by default; `AME_TAU_MAX_DAYS` sets a
+   ceiling). Frequently-recalled memories stay strong. This
    replaces MemRL's Q-value without needing reward data.
 4. **No full RL**: dialogue has no clean reward signal; a fabricated proxy adds
    more noise than the Q-value is worth.
@@ -293,6 +310,10 @@ Full writeup: [`docs/design.md`](docs/design.md).
 | `AME_BACKUP_INTERVAL_HOURS` | `6` | how often to snapshot |
 | `AME_BACKUP_KEEP` | `5` | keep only the newest N backups |
 | `AME_SESSION_TIMEOUT_HOURS` | `2` | session goes stale after this long w/o heartbeat |
+| `AME_RECALL_UPDATE` | `1` | `GET /recall` refreshes strength/τ unless `?update=0` (`0` = reads never reinforce) |
+| `AME_TAU_MAX_DAYS` | `0` | ceiling for τ in days (`0` = unlimited, the historical behavior) |
+| `AME_CORS_ORIGIN` | (empty) | `Access-Control-Allow-Origin` for a browser UI on another origin; empty = same-origin only, `*` = allow any page |
+| `AME_DEBUG_ERRORS` | `0` | `1` = include the Python traceback in HTTP 500 bodies |
 
 ---
 
