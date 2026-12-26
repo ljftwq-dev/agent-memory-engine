@@ -23,11 +23,20 @@ htmlcov/
 .env
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
 
 # Runtime instance (local memory.db + server scripts, NEVER commit)
 runtime/
+
+# Tool caches
+.ruff_cache/
+.mypy_cache/
 
 # Editors
 .vscode/

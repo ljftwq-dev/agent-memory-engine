@@ -13,8 +13,8 @@ Sits between hybrid fusion (RRF) and final top-k selection in recall.py:
 Design (mirrors embed.py):
 - Singleton, lazy-loaded on first call, then reused (one model in memory).
 - Default: BAAI/bge-reranker-v2-m3 (multilingual incl. Chinese, ~568M).
-- First call downloads to the modelscope/HF cache (on this box that points at
-  D:\\AIModels via HF_HOME / MODELSCOPE_CACHE).
+- First call downloads to the local ModelScope / Hugging Face cache (where
+  that is comes from `MODELSCOPE_CACHE` / `HF_HOME`; no path is hardcoded).
 - Graceful degradation: if disabled in config OR the model fails to load
   (heavy dep absent, CI offline, etc.), ``rerank()`` returns None and the
   caller keeps the RRF relevance untouched. The engine runs unchanged without
@@ -67,7 +67,7 @@ def _load_model():
             _MODEL = None
             _MODE = "disabled"
             print(f"[reranker] WARNING: model load failed: {e}")
-            print(f"[reranker] disabled, keeping RRF relevance for recall")
+            print("[reranker] disabled, keeping RRF relevance for recall")
 
 
 def _candidate_text(d):

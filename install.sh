@@ -13,7 +13,7 @@ PY="${PYTHON:-python3}"
 EXTRAS="${EXTRAS:-all}"
 
 if ! command -v "$PY" >/dev/null 2>&1; then
-    echo "ERROR: '$PY' not found. Install Python 3.9+ or set PYTHON=/path/to/python."
+    echo "ERROR: '$PY' not found. Install Python 3.10+ or set PYTHON=/path/to/python."
     exit 1
 fi
 
