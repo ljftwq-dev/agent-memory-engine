@@ -62,6 +62,9 @@ in charge of relevance.
   server — it starts fast and never loads the embedding model itself, so it
   won't slow Cursor's startup.
 - All traffic stays on localhost; nothing leaves your machine.
+- If the engine runs with `AME_API_TOKEN` set, add the same value to the
+  `env` block of the `agent-memory` entry in `mcp.json` — the proxy sends it
+  as the Bearer header (without it every tool answers 401).
 - Windows note: if Cursor can't find `agent-memory-mcp`, use the full path
   from `pip show agent-memory-engine-ljf` (Scripts dir), e.g.
   `"command": "C:\\...\\Scripts\\agent-memory-mcp.exe"`.

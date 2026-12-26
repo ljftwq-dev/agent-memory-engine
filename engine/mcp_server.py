@@ -10,6 +10,10 @@ MCP's JSON-RPC stream).
 Same local-only philosophy: stdio transport, calls 127.0.0.1, your SQLite file,
 nothing leaves the machine.
 
+Auth: if the HTTP server runs with AME_API_TOKEN, this proxy must see the
+same value (it is a separate process launched by the IDE - put the variable
+in the MCP server's `env` block). It then sends `Authorization: Bearer`.
+
 Setup:
   1. Run the engine HTTP server once (it loads the models and stays up):
          python -m engine.server --port 8765
@@ -36,23 +40,33 @@ Tools exposed:
 """
 import json
 import os
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from mcp.server.fastmcp import FastMCP
 
+from . import config
+
 
 def _base():
     return os.environ.get("AME_HTTP_URL", "http://127.0.0.1:8765").rstrip("/")
+
+
+def _auth_header():
+    """Bearer header when AME_API_TOKEN is set. The HTTP server requires it
+    on every endpoint; this proxy is a separate process, so it only sees the
+    variable if the IDE passes it in the MCP server's env block."""
+    token = config.api_token()
+    return {"Authorization": "Bearer " + token} if token else {}
 
 
 def _get(path, params=None):
     url = _base() + path
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    with urllib.request.urlopen(url, timeout=60) as resp:
+    req = urllib.request.Request(url, headers=_auth_header())
+    with urllib.request.urlopen(req, timeout=60) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -60,15 +74,38 @@ def _post(path, payload):
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         _base() + path, data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **_auth_header()},
     )
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _server_down(e):
-    return (f"engine HTTP server not reachable at {_base()} ({e}). "
-            f"Start it with:  python -m engine.server")
+def _describe_error(e):
+    """Human-readable reason for a failed engine call.
+
+    A transport failure (connection refused, DNS, timeout) means the HTTP
+    server is down. An HTTP status means it IS up and answered - report the
+    status and the server's own message instead of "not reachable" (a 401
+    from a token mismatch used to be disguised as "server not reachable").
+    """
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            detail = json.loads(e.read().decode("utf-8")).get("error", "")
+        except Exception:
+            detail = ""
+        msg = f"engine HTTP server answered {e.code} {e.reason}"
+        if detail:
+            msg += f": {detail}"
+        if e.code == 401:
+            msg += (" (the server has AME_API_TOKEN set - pass the same value "
+                    "in this MCP server's env)")
+        elif e.code == 403:
+            msg += " (the server runs with --read-only)"
+        return msg
+    if isinstance(e, OSError):        # URLError, connection refused, timeouts
+        return (f"engine HTTP server not reachable at {_base()} ({e}). "
+                f"Start it with:  python -m engine.server")
+    return f"engine call failed unexpectedly: {e!r}"
 
 
 mcp = FastMCP("agent-memory-engine")
@@ -116,7 +153,7 @@ def recall(query: str, top_k: int = 3) -> str:
     try:
         r = _get("/recall", {"q": query, "k": top_k, "update": "true"})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return _format_recall(r.get("results", []))
 
 
@@ -149,7 +186,7 @@ def remember(topic: str, summary: str, raw: str = "", session_id: str = "",
     try:
         r = _post("/remember", payload)
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return f"{r.get('action', '?')} memory #{r.get('id')}  |  topic: {topic}"
 
 
@@ -169,7 +206,7 @@ def letter_write(body: str) -> str:
     try:
         r = _post("/letter/write", {"body": body})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return f"letter #{r.get('id')} sealed for {r.get('day')}"
 
 
@@ -186,11 +223,11 @@ def letter_read(n: int = 3) -> str:
     try:
         r = _get("/letters", {"n": n})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     letters = r.get("letters", [])
     if not letters:
         return "(mailbox is empty)"
-    blocks = [f"--- {l['day']} #{l['id']} ---\n{l['body']}" for l in letters]
+    blocks = [f"--- {letter['day']} #{letter['id']} ---\n{letter['body']}" for letter in letters]
     return "\n\n".join(blocks)
 
 
@@ -216,7 +253,7 @@ def engram_upsert(concept: str, state_summary: str,
     try:
         r = _post("/engram/upsert", payload)
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return f"{r.get('action')} engram: {concept}"
 
 
@@ -234,7 +271,7 @@ def engram_lookup(query: str, k: int = 3) -> str:
     try:
         r = _get("/engram/lookup", {"q": query, "k": k})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     hits = r.get("engrams", [])
     if not hits:
         return "(no matching concepts in the directory)"
@@ -262,7 +299,7 @@ def bootstrap(max_chars: int = 3000) -> str:
     try:
         r = _get("/bootstrap", {"max_chars": max_chars})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return r.get("pack", "")
 
 
@@ -280,7 +317,7 @@ def register_session(session_id: str, task: str) -> str:
     try:
         _post("/session/register", {"session_id": session_id, "task": task})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return f"registered session '{session_id}': {task}"
 
 
@@ -303,7 +340,7 @@ def heartbeat(session_id: str, progress: str = "", task: str = "") -> str:
     try:
         _post("/session/heartbeat", payload)
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return "ok"
 
 
@@ -322,7 +359,7 @@ def finish_session(session_id: str, result: str = "") -> str:
     try:
         _post("/session/finish", payload)
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     return "finished"
 
 
@@ -335,7 +372,7 @@ def active_sessions() -> str:
     try:
         r = _get("/sessions/active")
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     sessions = r.get("sessions", [])
     if not sessions:
         return "(no active sessions)"
@@ -355,7 +392,7 @@ def recent(k: int = 5) -> str:
     try:
         r = _get("/recent", {"k": k})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     items = r.get("results", [])
     if not items:
         return "(no memories yet)"
@@ -378,7 +415,7 @@ def social_get_fan(platform: str, uid: str) -> str:
     try:
         r = _get("/social/fan", {"platform": platform, "uid": uid})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     fan = r.get("fan")
     if not fan:
         return f"(no card yet for {platform}:{uid})"
@@ -397,12 +434,13 @@ def social_get_fan(platform: str, uid: str) -> str:
 def social_update_fan(platform: str, uid: str, nickname: str = "",
                       favor: int = -1, favor_delta: int = 0,
                       impression: str = "", trait: str = "",
-                      relation: str = "", blacklist: bool = False) -> str:
+                      relation: str = "",
+                      blacklist: bool | None = None) -> str:
     """Create or merge-update a fan card. Pass favor_delta for incremental
     changes (+/-), or favor for an absolute set; impressions/traits append as
     log lines (last 20 kept). Relation tier auto-derives from favor unless an
-    explicit relation is given; blacklist=True marks 'blocked' (persists until
-    blacklist=False).
+    explicit relation is given; blacklist=True marks 'blocked' (persists
+    until blacklist=False).
 
     Args:
         platform: Audience platform id, e.g. 'bilibili'.
@@ -428,11 +466,15 @@ def social_update_fan(platform: str, uid: str, nickname: str = "",
         payload["trait"] = trait
     if relation:
         payload["relation"] = relation
-    payload["blacklist"] = blacklist
+    # Only send the flag when the caller actually set it. The server treats
+    # blacklist=False as an explicit "unblock", so always sending the default
+    # lifted a block on every ordinary update (favor, impression, ...).
+    if blacklist is not None:
+        payload["blacklist"] = blacklist
     try:
         r = _post("/social/fan", payload)
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     fan = r.get("fan", {})
     return (f"updated {platform}:{uid} -> relation={fan.get('relation')} "
             f"favor={fan.get('favor')}/100")
@@ -459,7 +501,7 @@ def social_mood(label: str = "", valence: int = 0, arousal: int = 0,
             return f"mood set: {cur.get('label')} (v={cur.get('valence')}, a={cur.get('arousal')})"
         r = _get("/social/mood", {"limit": 5})
     except Exception as e:
-        return _server_down(e)
+        return _describe_error(e)
     cur = r.get("current")
     if not cur:
         return "(no mood set yet)"
@@ -467,7 +509,8 @@ def social_mood(label: str = "", valence: int = 0, arousal: int = 0,
     lines = [f"current: {cur.get('label')} (v={cur.get('valence')}, a={cur.get('arousal')}) "
              f"updated {cur.get('updated_at', '')[:16]}"]
     for ev in events:
-        lines.append(f"  [{(ev.get('ts', '') or '')[:16]}] {ev.get('label')} - {ev.get('reason', '')}")
+        ts = (ev.get('ts', '') or '')[:16]
+        lines.append(f"  [{ts}] {ev.get('label')} - {ev.get('reason', '')}")
     return "\n".join(lines)
 
 
