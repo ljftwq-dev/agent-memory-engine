@@ -45,6 +45,7 @@ import urllib.parse
 import urllib.request
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from . import config
 
@@ -108,6 +109,32 @@ def _describe_error(e):
     return f"engine call failed unexpectedly: {e!r}"
 
 
+# ---------------------------------------------------------------------------
+# Behavior hints on every tool
+# ---------------------------------------------------------------------------
+# MCP clients use these to decide what needs approval and what is safe to
+# auto-run. All four hints are set explicitly: left unspecified, the protocol
+# defaults destructiveHint to true, which would mislabel every write here.
+#
+#   read-only (readOnlyHint): letter_read, active_sessions, recent,
+#       social_get_fan - plain reads, nothing in the engine changes.
+#   recall, engram_lookup, bootstrap are NOT read-only even though they
+#       answer a question: recall reinforces strength/tau, and the two
+#       directory reads bump hit counters. That is by design (use-it-or-
+#       lose-it), so the hint says so instead of hiding it.
+#   destructive: only engram_upsert - a refresh overwrites the concept's
+#       existing state line. Every other write is additive or an update that
+#       keeps the old material (letters append; remember merges, keeping raw).
+#   openWorldHint is false everywhere: the tools talk to this local engine
+#   and nothing else.
+
+
+def _ann(read_only=False, destructive=False, idempotent=False):
+    return ToolAnnotations(readOnlyHint=read_only, destructiveHint=destructive,
+                           idempotentHint=idempotent, openWorldHint=False)
+
+
+
 mcp = FastMCP("agent-memory-engine")
 
 
@@ -140,7 +167,7 @@ def _format_recall(results):
     return "\n".join(lines)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def recall(query: str, top_k: int = 3) -> str:
     """Recall memories related to a query. Call this at the start of a session
     or whenever context from past work would help. Returns up to top_k memories
@@ -157,7 +184,7 @@ def recall(query: str, top_k: int = 3) -> str:
     return _format_recall(r.get("results", []))
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def remember(topic: str, summary: str, raw: str = "", session_id: str = "",
              kind: str = "episode") -> str:
     """Store a new episodic memory. Call this when a turn produces something
@@ -190,7 +217,7 @@ def remember(topic: str, summary: str, raw: str = "", session_id: str = "",
     return f"{r.get('action', '?')} memory #{r.get('id')}  |  topic: {topic}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def letter_write(body: str) -> str:
     """Append a sealed letter to the future self (append-only mailbox, max
     500 chars). Call at the end of a meaningful day/session: record what you
@@ -210,7 +237,7 @@ def letter_write(body: str) -> str:
     return f"letter #{r.get('id')} sealed for {r.get('day')}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(read_only=True))
 def letter_read(n: int = 3) -> str:
     """Read the latest n letters from past selves, oldest-first. Call at
     session cold-start (together with recall) to recover the narrative arc:
@@ -231,7 +258,7 @@ def letter_read(n: int = 3) -> str:
     return "\n\n".join(blocks)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(destructive=True))
 def engram_upsert(concept: str, state_summary: str,
                   member_rowids: list[int] | None = None) -> str:
     """Register or refresh a CONCEPT in the memory directory (engram layer).
@@ -257,7 +284,7 @@ def engram_upsert(concept: str, state_summary: str,
     return f"{r.get('action')} engram: {concept}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def engram_lookup(query: str, k: int = 3) -> str:
     """Look up the concept directory (engram layer) for a natural-language
     query. Use BEFORE or ALONGSIDE recall to answer "what do we know about X
@@ -284,7 +311,7 @@ def engram_lookup(query: str, k: int = 3) -> str:
     return "\n".join(lines)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def bootstrap(max_chars: int = 3000) -> str:
     """The cold-start pack: call ONCE at session start instead of assembling
     letters + directory + error lessons + sibling sessions one tool at a
@@ -303,7 +330,7 @@ def bootstrap(max_chars: int = 3000) -> str:
     return r.get("pack", "")
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def register_session(session_id: str, task: str) -> str:
     """Announce that THIS agent session is active and what it's working on, so
     sibling agents can see it (multi-agent collaboration). Call once near the
@@ -321,7 +348,7 @@ def register_session(session_id: str, task: str) -> str:
     return f"registered session '{session_id}': {task}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def heartbeat(session_id: str, progress: str = "", task: str = "") -> str:
     """Refresh this session's liveness and optionally report progress. Sessions
     that go silent longer than the timeout are treated as stale. Call
@@ -344,7 +371,7 @@ def heartbeat(session_id: str, progress: str = "", task: str = "") -> str:
     return "ok"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(idempotent=True))
 def finish_session(session_id: str, result: str = "") -> str:
     """Mark this session finished, optionally stashing a result summary. Call
     when the task is done so siblings know the agent is no longer active.
@@ -363,7 +390,7 @@ def finish_session(session_id: str, result: str = "") -> str:
     return "finished"
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(read_only=True))
 def active_sessions() -> str:
     """See what OTHER agents are currently working on (multi-agent awareness).
     Returns active sessions that sent a heartbeat recently. Use this to discover
@@ -384,7 +411,7 @@ def active_sessions() -> str:
     return "\n".join(lines)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(read_only=True))
 def recent(k: int = 5) -> str:
     """Return the latest k memories by time (newest first), regardless of query
     relevance. Useful for a quick 'what was stored recently' glance.
@@ -402,7 +429,7 @@ def recent(k: int = 5) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann(read_only=True))
 def social_get_fan(platform: str, uid: str) -> str:
     """Look up one fan's social card (relation tier, favor score 0-100,
     impressions, traits). Use before replying to a commenter/follower so the
@@ -430,7 +457,7 @@ def social_get_fan(platform: str, uid: str) -> str:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def social_update_fan(platform: str, uid: str, nickname: str = "",
                       favor: int = -1, favor_delta: int = 0,
                       impression: str = "", trait: str = "",
@@ -480,7 +507,7 @@ def social_update_fan(platform: str, uid: str, nickname: str = "",
             f"favor={fan.get('favor')}/100")
 
 
-@mcp.tool()
+@mcp.tool(annotations=_ann())
 def social_mood(label: str = "", valence: int = 0, arousal: int = 0,
                 reason: str = "") -> str:
     """Get (label empty) or set (label given) the persona agent's current mood.
