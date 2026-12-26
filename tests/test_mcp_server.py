@@ -144,15 +144,54 @@ def test_social_update_fan_omits_blacklist_unless_set(monkeypatch):
 def test_social_update_fan_schema_keeps_blacklist_optional():
     """The advertised tool schema must let the model omit ``blacklist`` and
     still accept true/false."""
-    import asyncio
-
-    tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
+    tools = {t.name: t for t in _list_tools()}
     schema = tools["social_update_fan"].inputSchema
     assert "blacklist" in schema["properties"]
     assert "blacklist" not in schema.get("required", [])
     prop = schema["properties"]["blacklist"]
     types = prop.get("type") or [a.get("type") for a in prop.get("anyOf", [])]
     assert "boolean" in types and "null" in types
+
+
+# --- behavior hints ----------------------------------------------------------
+
+READ_ONLY_TOOLS = {"letter_read", "active_sessions", "recent", "social_get_fan"}
+DESTRUCTIVE_TOOLS = {"engram_upsert"}
+
+
+def _list_tools():
+    import asyncio
+
+    return asyncio.run(mcp_server.mcp.list_tools())
+
+
+def test_every_tool_advertises_explicit_hints():
+    """All four MCP behavior hints are set on every tool. Left unspecified,
+    the protocol defaults destructiveHint to true, which would make every
+    write look destructive to clients that gate on the hint."""
+    tools = _list_tools()
+    assert {t.name for t in tools} == set(READ_ONLY_TOOLS) | {
+        "recall", "remember", "letter_write", "engram_upsert", "engram_lookup",
+        "bootstrap", "register_session", "heartbeat", "finish_session",
+        "social_update_fan", "social_mood"}
+    for t in tools:
+        a = t.annotations
+        assert a is not None, t.name
+        assert a.openWorldHint is False, t.name          # local engine only
+        assert a.readOnlyHint is (t.name in READ_ONLY_TOOLS), t.name
+        assert a.destructiveHint is (t.name in DESTRUCTIVE_TOOLS), t.name
+        assert isinstance(a.idempotentHint, bool), t.name
+
+
+def test_read_only_tools_never_post():
+    """A tool marked readOnlyHint must not have a POST in its body. (The
+    reverse is not required: recall / engram_lookup / bootstrap only GET, yet
+    are not read-only because the server updates state on those calls.)"""
+    import inspect
+
+    for t in _list_tools():
+        if t.annotations.readOnlyHint:
+            assert "_post(" not in inspect.getsource(getattr(mcp_server, t.name)), t.name
 
 
 # --- transport: bearer token + honest error reporting ------------------------
