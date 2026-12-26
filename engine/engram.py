@@ -94,7 +94,7 @@ def upsert(concept, state_summary, member_rowids=None, confidence=None,
     state_summary = (state_summary or "").strip()
     if not concept or not state_summary:
         raise ValueError("concept and state_summary are both required")
-    new_members = sorted(set(int(r) for r in (member_rowids or [])))
+    new_members = sorted({int(r) for r in (member_rowids or [])})
 
     # Embed ONLY the concept name: directory lookup is question -> concept
     # name matching; stuffing the (long, detail-diluted) state_summary into
@@ -147,12 +147,14 @@ def upsert(concept, state_summary, member_rowids=None, confidence=None,
         conn.close()
 
 
-def lookup(query, top_k=3):
+def lookup(query, top_k=3, update_hits=True):
     """Find directory concepts matching a natural-language query.
 
     Returns up to top_k entries (closest first): concept, state_summary,
     member count, confidence, updated_ts. Also bumps ``hits`` on matches —
     hot concepts earn their place in the cold-start bootstrap view later.
+    Pass ``update_hits=False`` for a strictly read-only lookup (the server's
+    ``--read-only`` mode): nothing is written at all.
     """
     _ensure_ready()
     vec = embed.encode(query)
@@ -181,18 +183,22 @@ def lookup(query, top_k=3):
                 "updated_ts": r["updated_ts"],
                 "distance": round(float(r["distance"]), 3),
             })
-            with db.WRITE_LOCK:
-                try:
-                    conn.execute("UPDATE engram SET hits = hits + 1 WHERE concept = ?",
-                                 (r["concept"],))
-                except sqlite3.OperationalError:
-                    pass    # counter write lost to lock contention: the lookup
-                            # result itself must never fail because of a hit counter
-        if out:
+        if update_hits and out:
+            concepts = [e["concept"] for e in out]
+            placeholders = ",".join("?" * len(concepts))
             try:
-                conn.commit()
+                # One statement + commit under ONE lock hold. Per-row locking
+                # with the commit outside left the write transaction open
+                # without the lock, so concurrent writers timed out on
+                # "database is locked" (same bug as forget.decay_all).
+                with db.WRITE_LOCK:
+                    conn.execute(
+                        f"UPDATE engram SET hits = hits + 1 "
+                        f"WHERE concept IN ({placeholders})", concepts)
+                    conn.commit()
             except sqlite3.OperationalError:
-                pass
+                pass    # counter write lost to lock contention: the lookup
+                        # result itself must never fail because of a hit counter
         return out[:top_k]
     finally:
         conn.close()
