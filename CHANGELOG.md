@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Concurrent writes no longer fail with `database is locked` during a
+  decay pass or a directory lookup.** `forget.decay_all` and `engram.lookup`
+  took `WRITE_LOCK` per row but committed only after the loop, so the write
+  transaction stayed open outside the lock: other threads took the lock, hit
+  SQLite's write lock and burned the whole 5 s `busy_timeout` while the loop
+  waited for its next turn. Measured before the fix: 4000 rows decayed in
+  0.09 s alone, 231 s with 42 concurrent writes, all 42 of which failed;
+  after the fix the same run takes 0.2 s and every write lands. Each
+  pass now runs read + write + commit inside ONE lock hold.
+- **`--read-only` is actually read-only.** `WRITE_PATHS` missed
+  `/letter/write` and `/engram/upsert` (both accepted writes), and
+  `GET /engram/lookup` + `GET /bootstrap` bumped the directory's hit
+  counters on every call. All POST routes answer 403, the two GETs skip the
+  counter, and a read-only server start no longer rebuilds the FTS index.
+- **MCP server works against a token-protected engine.** The proxy sent no
+  `Authorization` header, so with `AME_API_TOKEN` set every tool failed -
+  and the 401 was wrapped as "server not reachable". It now sends
+  `Authorization: Bearer $AME_API_TOKEN`, reports HTTP errors with their
+  status and the server's own message, and only says "not reachable" on
+  transport failures.
+- **`social_update_fan` no longer lifts a block on ordinary updates.** The
+  tool always sent `blacklist=False`, which the server treats as an explicit
+  "unblock"; the flag is now omitted unless the caller sets it (what the
+  docstring promised).
+- `engine.__version__` was still `0.1.0` while the package was at 0.5.1
+  (now in sync - not a version bump). `requires-python` is `>=3.10`, which
+  `mcp_server.py` already needed (`X | None` annotations). The `reranker.py`
+  docstring no longer mentions a personal machine path.
+- `test_migration_adds_kind_column` skipped on every fresh schema, so the
+  `kind` migration was never exercised; it now builds a pre-typology table
+  and checks the migration for real.
+
+### Added
+- CI: a `test-extras` job installs `.[dev,mcp,jieba]` and fails if any test
+  is skipped (the MCP and jieba tests were only ever skipped in CI), plus a
+  `lint` job (`ruff check .`; config in `pyproject.toml`).
+- `lookup(update_hits=False)` / `build_pack(update_hits=False)` for strictly
+  read-only callers; `init_db(rebuild_fts=False)`.
+
+### Changed
+- `.gitignore` also covers SQLite WAL/SHM sidecar files and tool caches.
+
 ## [0.5.1] - 2026-10-28
 
 ### Added
@@ -173,7 +218,7 @@ Initial public release. A long-term memory engine for coding agents.
 - Serialized DB writes + automatic periodic backups (safe snapshots via SQLite online backup).
 - Multi-agent `session_id` tagging to prevent cross-talk between sessions.
 
-[Unreleased]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.5.1...HEAD
 [0.3.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.2.0...v0.3.0
 [0.1.1]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ljftwq-dev/agent-memory-engine/releases/tag/v0.1.0
