@@ -82,7 +82,8 @@ def init_db(dim=None, force=False, rebuild_fts=True):
                 tau REAL DEFAULT 7.0,
                 last_recall_ts TEXT,
                 created_ts TEXT NOT NULL,
-                session_id TEXT             -- which agent session wrote this (anti cross-talk)
+                session_id TEXT,             -- which agent session wrote this
+                kind TEXT                    -- memory kind; NULL means episode
             )
         """)
         _migrate_episodic(conn)            # add columns old DBs predate
