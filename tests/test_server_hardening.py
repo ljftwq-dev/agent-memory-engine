@@ -64,7 +64,7 @@ def test_forget_bad_threshold_is_400_not_500(http_server):
 
 def test_500_hides_traceback_by_default(http_server, monkeypatch, capsys):
     def boom(q, **kw):
-        raise RuntimeError("boom C:/Users/someone/private/path")
+        raise RuntimeError("boom /home/someone/private/path")
 
     monkeypatch.setattr(server, "do_recall", boom)
     code, body = http_server.json("/recall?q=x")
