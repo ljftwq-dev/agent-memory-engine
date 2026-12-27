@@ -259,6 +259,40 @@ def _as_bool(value, default=False):
     return bool(value)
 
 
+def _text(qs, key):
+    """First value of a query parameter, stripped."""
+    return (qs.get(key, [""])[0] or "").strip()
+
+
+def _int_param(qs, key, default, strict=False):
+    """Integer query parameter -> ``(value, error)``. Strict: ``(None, msg)``
+    on bad input so the route can answer 400. Lenient: the default - the
+    historical behavior of the /letters, /engrams, /bootstrap and /social
+    routes (their callers pass small numbers, not garbage)."""
+    raw = qs.get(key, [None])[0]
+    if raw is None:
+        return default, None
+    try:
+        return int(raw), None
+    except (TypeError, ValueError):
+        if strict:
+            return None, f"invalid '{key}' (must be an integer)"
+        return default, None
+
+
+def _int_field(data, key, default=None):
+    """Integer JSON body field -> ``(value, error)``. Absent / null -> default;
+    anything int() rejects -> an error for a 400 (a bad ``favor`` used to
+    surface as a 500 from inside social.upsert_fan)."""
+    val = data.get(key)
+    if val is None:
+        return default, None
+    try:
+        return int(val), None
+    except (TypeError, ValueError):
+        return None, f"invalid '{key}' (must be an integer)"
+
+
 def _is_loopback(host):
     """True for 127.0.0.1 / ::1 / localhost (any 127.x.x.x)."""
     if host == "localhost":
@@ -282,16 +316,37 @@ def insecure_bind_warning(host):
             "or set AME_API_TOKEN.")
 
 
+# Printed at startup. tests/test_server_routes.py checks that every route
+# the handler serves is listed here and in the module docstring - both once
+# stopped at /forget while the handler grew to 22 routes.
+BANNER_ENDPOINTS = (
+    ("GET", "/health", "service status"),
+    ("GET", "/metrics", "usage counters"),
+    ("GET", "/recall", "q=&k=3  two-stage recall (?rerank=1 forces cross-encoder)"),
+    ("GET", "/recent", "k=5  latest memories"),
+    ("GET", "/search", "q=  keyword search"),
+    ("GET", "/letters", "n=3  latest letters, oldest-first"),
+    ("GET", "/engram/lookup", "q=&k=3  concept directory lookup"),
+    ("GET", "/engrams", "n=10  directory overview"),
+    ("GET", "/bootstrap", "max_chars=3000  cold-start pack"),
+    ("GET", "/sessions/active", "other agents' current tasks"),
+    ("GET", "/social/fan", "platform=&uid=  one fan card"),
+    ("GET", "/social/fans", "most-favored first"),
+    ("GET", "/social/mood", "current mood + events"),
+    ("POST", "/remember", "{topic, summary, raw?, kind?}"),
+    ("POST", "/forget", "{purge?, threshold?} decay pass"),
+    ("POST", "/letter/write", "{body, day?} append a letter"),
+    ("POST", "/engram/upsert", "{concept, state_summary}"),
+    ("POST", "/session/register", "{session_id, task}"),
+    ("POST", "/session/heartbeat", "{session_id, progress?, task?}"),
+    ("POST", "/session/finish", "{session_id, result?}"),
+    ("POST", "/social/fan", "{platform, uid, favor?, ...}"),
+    ("POST", "/social/mood", "{label, valence?, arousal?}"),
+)
+
+
 class Handler(BaseHTTPRequestHandler):
     _READ_ONLY = False
-    # Every POST endpoint mutates stored data, so --read-only refuses all of
-    # them (403). Keep in sync with do_POST: tests/test_readonly.py parses the
-    # handler and fails if a POST route is missing here (/letter/write and
-    # /engram/upsert once were).
-    WRITE_PATHS = {"/remember", "/forget",
-                   "/session/register", "/session/heartbeat", "/session/finish",
-                   "/social/fan", "/social/mood",
-                   "/letter/write", "/engram/upsert"}
 
     def _cors_headers(self):
         """Access-Control-Allow-* only when AME_CORS_ORIGIN is configured.
@@ -356,189 +411,50 @@ class Handler(BaseHTTPRequestHandler):
         self._cors_headers()
         self.end_headers()
 
+    # ------------------------------------------------------------------
+    # Routing: one method per route. do_GET / do_POST only parse, authorize
+    # and dispatch (they used to be ~180-line `if` chains).
+    # ------------------------------------------------------------------
+    GET_ROUTES = {
+        "/health": "_get_health",
+        "/metrics": "_get_metrics",
+        "/recall": "_get_recall",
+        "/recent": "_get_recent",
+        "/letters": "_get_letters",
+        "/engram/lookup": "_get_engram_lookup",
+        "/engrams": "_get_engrams",
+        "/bootstrap": "_get_bootstrap",
+        "/search": "_get_search",
+        "/sessions/active": "_get_sessions_active",
+        "/social/fan": "_get_social_fan",
+        "/social/fans": "_get_social_fans",
+        "/social/mood": "_get_social_mood",
+    }
+    POST_ROUTES = {
+        "/remember": "_post_remember",
+        "/engram/upsert": "_post_engram_upsert",
+        "/letter/write": "_post_letter_write",
+        "/forget": "_post_forget",
+        "/session/register": "_post_session_register",
+        "/session/heartbeat": "_post_session_heartbeat",
+        "/session/finish": "_post_session_finish",
+        "/social/fan": "_post_social_fan",
+        "/social/mood": "_post_social_mood",
+    }
+    # Every POST endpoint mutates stored data, so --read-only refuses all of
+    # them (403). Derived, not a second list: a hand-kept WRITE_PATHS once
+    # missed /letter/write and /engram/upsert, which then accepted writes on a
+    # read-only server.
+    WRITE_PATHS = frozenset(POST_ROUTES)
+
     def do_GET(self):
         try:
             url = urlparse(self.path)
-            qs = parse_qs(url.query)
-
             if self._auth_reject(url.path):
                 return
-
             if url.path in ("/", "/ui"):
-                html = DASHBOARD_HTML
-                if self._READ_ONLY:
-                    badge = '<b style="color:#cf222e">READ-ONLY</b> \u00b7 '
-                    html = html.replace('<p class="sub">dashboard',
-                                        '<p class="sub">' + badge + 'dashboard', 1)
-                self._send_html(html)
-                return
-
-            if url.path == "/health":
-                self._send(200, {
-                    "ok": True,
-                    "service": "agent-memory-engine",
-                    "embed_mode": embed.mode(),
-                    "embed_dim": embed.dim(),
-                    "embed_device": embed.device(),
-                    "reranker_enabled": config.reranker_enable(),
-                    "reranker_mode": reranker.cached_mode(),
-                    "db_path": config.db_path(),
-                    "db_exists": os.path.exists(config.db_path()),
-                    "llm_enabled": config.llm_enabled(),
-                })
-                return
-
-            if url.path == "/metrics":
-                self._send(200, _metrics_snapshot())
-                return
-
-            if url.path == "/recall":
-                q = (qs.get("q", [""])[0] or "").strip()
-                if not q:
-                    self._err(400, "missing query param 'q'")
-                    return
-                try:
-                    k = int(qs.get("k", ["3"])[0])
-                except (ValueError, TypeError):
-                    self._err(400, "invalid 'k' (must be an integer)")
-                    return
-                # absent => the configured default (on: recall reinforcement is
-                # the use-it-or-lose-it design; AME_RECALL_UPDATE=0 turns it
-                # off for deployments where recall traffic is not "the agent
-                # using a memory")
-                do_update = _as_bool(qs.get("update", [None])[0],
-                                     config.recall_update_default())
-                if self._READ_ONLY:
-                    do_update = False  # read-only mode must never mutate memory strength/tau
-                # ?rerank=1/0 overrides the config default for this request;
-                # absent => config.reranker_enable() (the configured default).
-                do_rerank = None
-                if "rerank" in qs:
-                    do_rerank = qs["rerank"][0].lower() in ("1", "true", "yes", "on")
-                include_raw = qs.get("include_raw", ["false"])[0].lower() in (
-                    "1", "true", "yes", "on")
-                results = do_recall(q, top_k=k, update=do_update, rerank=do_rerank,
-                                    include_raw=include_raw)
-                _bump(recalls_served=1, recall_results=len(results))
-                self._send(200, {"ok": True, "query": q, "count": len(results),
-                                 "updated": do_update, "results": results})
-                return
-
-            if url.path == "/recent":
-                try:
-                    k = int(qs.get("k", ["5"])[0])
-                except (ValueError, TypeError):
-                    self._err(400, "invalid 'k' (must be an integer)")
-                    return
-                results = get_recent(k=k)
-                self._send(200, {"ok": True, "count": len(results), "results": results})
-                return
-
-            if url.path == "/letters":
-                try:
-                    n = int(qs.get("n", ["3"])[0])
-                except (ValueError, TypeError):
-                    n = 3
-                from . import letters as _letters
-                results = _letters.read_recent(n=n)
-                self._send(200, {"ok": True, "count": len(results),
-                                 "letters": results})
-                return
-
-            if url.path == "/engram/lookup":
-                q = (qs.get("q", [""])[0] or "").strip()
-                if not q:
-                    self._err(400, "missing query param 'q'")
-                    return
-                try:
-                    k = int(qs.get("k", ["3"])[0])
-                except (ValueError, TypeError):
-                    k = 3
-                from . import engram as _engram
-                results = _engram.lookup(q, top_k=k,
-                                         update_hits=not self._READ_ONLY)
-                self._send(200, {"ok": True, "query": q, "count": len(results),
-                                 "engrams": results})
-                return
-
-            if url.path == "/engrams":
-                try:
-                    n = int(qs.get("n", ["10"])[0])
-                except (ValueError, TypeError):
-                    n = 10
-                from . import engram as _engram
-                results = _engram.list_top(n=n)
-                self._send(200, {"ok": True, "count": len(results),
-                                 "engrams": results})
-                return
-
-            if url.path == "/bootstrap":
-                try:
-                    mc = int(qs.get("max_chars", ["3000"])[0])
-                except (ValueError, TypeError):
-                    mc = 3000
-                from . import bootstrap as _bootstrap
-                text, stats = _bootstrap.build_pack(
-                    max_chars=mc, update_hits=not self._READ_ONLY)
-                self._send(200, {"ok": True, "stats": stats, "pack": text})
-                return
-
-            if url.path == "/search":
-                q = (qs.get("q", [""])[0] or "").strip()
-                if not q:
-                    self._err(400, "missing query param 'q'")
-                    return
-                try:
-                    k = int(qs.get("k", ["5"])[0])
-                except (ValueError, TypeError):
-                    self._err(400, "invalid 'k' (must be an integer)")
-                    return
-                results = search_keyword(q, k=k)
-                self._send(200, {"ok": True, "query": q, "count": len(results),
-                                 "results": results})
-                return
-
-            if url.path == "/sessions/active":
-                sessions = db.list_active_sessions()
-                self._send(200, {"ok": True, "count": len(sessions),
-                                 "sessions": sessions})
-                return
-
-            if url.path == "/social/fan":
-                platform = (qs.get("platform", [""])[0] or "").strip()
-                uid = (qs.get("uid", [""])[0] or "").strip()
-                if not platform or not uid:
-                    self._err(400, "missing 'platform' or 'uid'")
-                    return
-                _ensure_social()
-                card = social.get_fan(platform, uid)
-                self._send(200, {"ok": True, "found": card is not None,
-                                 "fan": card})
-                return
-
-            if url.path == "/social/fans":
-                platform = (qs.get("platform", [""])[0] or "").strip() or None
-                try:
-                    limit = int(qs.get("limit", ["100"])[0])
-                except (ValueError, TypeError):
-                    limit = 100
-                _ensure_social()
-                fans = social.list_fans(platform=platform, limit=limit)
-                self._send(200, {"ok": True, "count": len(fans), "fans": fans})
-                return
-
-            if url.path == "/social/mood":
-                try:
-                    limit = int(qs.get("limit", ["10"])[0])
-                except (ValueError, TypeError):
-                    limit = 10
-                _ensure_social()
-                self._send(200, {"ok": True,
-                                 "current": social.get_mood(),
-                                 "events": social.recent_mood_events(limit=limit)})
-                return
-
-            self._err(404, f"unknown path: {url.path}")
+                return self._get_dashboard()
+            self._dispatch(self.GET_ROUTES, parse_qs(url.query))
         except Exception as e:
             self._internal_error(e)
 
@@ -552,158 +468,270 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0") or "0")
             raw = self.rfile.read(length).decode("utf-8") if length else ""
-            data = json.loads(raw) if raw else {}
-
-            if url.path == "/remember":
-                topic = (data.get("topic") or "").strip()
-                summary = (data.get("summary") or "").strip()
-                if not topic or not summary:
-                    self._err(400, "missing 'topic' or 'summary'")
-                    return
-                dedup = _as_bool(data.get("dedup"), True)
-                summarize = _as_bool(data.get("summarize"), True)
-                kind = data.get("kind") or "episode"
-                from .remember import KINDS
-                if kind not in KINDS:
-                    self._err(400, f"invalid 'kind' {kind!r}; expected one of {KINDS}")
-                    return
-                rowid, action = do_remember(
-                    topic=topic, summary=summary, raw=data.get("raw"),
-                    ts=data.get("ts"), dedup=dedup, summarize=summarize,
-                    session_id=data.get("session_id"), kind=kind,
-                )
-                _bump(remembers=1,
-                      **({"remember_merges": 1} if action == "merged" else {}))
-                self._send(200, {"ok": True, "id": rowid, "action": action,
-                                 "topic": topic})
-                return
-
-            if url.path == "/engram/upsert":
-                concept = (data.get("concept") or "").strip()
-                state_summary = (data.get("state_summary") or "").strip()
-                if not concept or not state_summary:
-                    self._err(400, "missing 'concept' or 'state_summary'")
-                    return
-                from . import engram as _engram
-                try:
-                    concept, action = _engram.upsert(
-                        concept, state_summary,
-                        member_rowids=data.get("member_rowids"),
-                        confidence=data.get("confidence"))
-                except ValueError as e:
-                    self._err(400, str(e))
-                    return
-                self._send(200, {"ok": True, "concept": concept, "action": action})
-                return
-
-            if url.path == "/letter/write":
-                body = (data.get("body") or "").strip()
-                if not body:
-                    self._err(400, "missing 'body'")
-                    return
-                from . import letters as _letters
-                try:
-                    lid, day = _letters.write_letter(body, day=data.get("day"))
-                except ValueError as e:
-                    self._err(400, str(e))
-                    return
-                self._send(200, {"ok": True, "id": lid, "day": day})
-                return
-
-            if url.path == "/forget":
-                # string booleans parse as booleans: {"purge": "false"} must
-                # not purge (bool("false") is True - it used to)
-                purge = _as_bool(data.get("purge"), False)
-                try:
-                    threshold = float(data.get("threshold", 0.05))
-                except (TypeError, ValueError):
-                    self._err(400, "invalid 'threshold' (must be a number)")
-                    return
-                r = decay_all(threshold=threshold, purge=purge)
-                _bump(forgets=1)
-                _set_stat("last_forget_purged", r.get("purged"))
-                self._send(200, {"ok": True, **r})
-                return
-
-            if url.path == "/session/register":
-                sid = (data.get("session_id") or "").strip()
-                task = (data.get("task") or "").strip()
-                if not sid or not task:
-                    self._err(400, "missing 'session_id' or 'task'")
-                    return
-                db.register_session(sid, task)
-                self._send(200, {"ok": True, "session_id": sid, "task": task})
-                return
-
-            if url.path == "/session/heartbeat":
-                sid = (data.get("session_id") or "").strip()
-                if not sid:
-                    self._err(400, "missing 'session_id'")
-                    return
-                ok = db.heartbeat_session(
-                    sid, progress=data.get("progress"), task=data.get("task"),
-                )
-                if not ok:
-                    self._err(404, f"unknown session_id: {sid} (register first)")
-                    return
-                self._send(200, {"ok": True, "session_id": sid})
-                return
-
-            if url.path == "/session/finish":
-                sid = (data.get("session_id") or "").strip()
-                if not sid:
-                    self._err(400, "missing 'session_id'")
-                    return
-                ok = db.finish_session(sid, result=data.get("result"))
-                if not ok:
-                    self._err(404, f"unknown session_id: {sid}")
-                    return
-                self._send(200, {"ok": True, "session_id": sid, "status": "finished"})
-                return
-
-            if url.path == "/social/fan":
-                platform = (data.get("platform") or "").strip()
-                uid = (data.get("uid") or "").strip()
-                if not platform or not uid:
-                    self._err(400, "missing 'platform' or 'uid'")
-                    return
-                favor = data.get("favor")
-                favor_delta = data.get("favor_delta")
-                blacklist = data.get("blacklist")
-                _ensure_social()
-                card = social.upsert_fan(
-                    platform, uid,
-                    nickname=data.get("nickname"),
-                    favor=int(favor) if favor is not None else None,
-                    favor_delta=int(favor_delta) if favor_delta is not None else None,
-                    impression=data.get("impression"),
-                    trait=data.get("trait"),
-                    relation=data.get("relation"),
-                    blacklist=blacklist,
-                )
-                _bump(social_writes=1)
-                self._send(200, {"ok": True, "fan": card})
-                return
-
-            if url.path == "/social/mood":
-                label = (data.get("label") or "").strip()
-                if not label:
-                    self._err(400, "missing 'label'")
-                    return
-                _ensure_social()
-                current = social.set_mood(
-                    label,
-                    valence=int(data.get("valence", 0) or 0),
-                    arousal=int(data.get("arousal", 0) or 0),
-                    reason=data.get("reason", ""),
-                )
-                _bump(social_writes=1)
-                self._send(200, {"ok": True, "mood": current})
-                return
-
-            self._err(404, f"unknown path: {url.path}")
+            self._dispatch(self.POST_ROUTES, json.loads(raw) if raw else {})
         except Exception as e:
             self._internal_error(e)
+
+    def _dispatch(self, routes, arg):
+        path = urlparse(self.path).path
+        name = routes.get(path)
+        method = getattr(self, name, None) if name else None
+        if method is None:
+            return self._err(404, f"unknown path: {path}")
+        return method(arg)
+
+    # --- GET ------------------------------------------------------------
+
+    def _get_dashboard(self):
+        html = DASHBOARD_HTML
+        if self._READ_ONLY:
+            badge = '<b style="color:#cf222e">READ-ONLY</b> \u00b7 '
+            html = html.replace('<p class="sub">dashboard',
+                                '<p class="sub">' + badge + 'dashboard', 1)
+        self._send_html(html)
+
+    def _get_health(self, _qs):
+        self._send(200, {
+            "ok": True,
+            "service": "agent-memory-engine",
+            "embed_mode": embed.mode(),
+            "embed_dim": embed.dim(),
+            "embed_device": embed.device(),
+            "reranker_enabled": config.reranker_enable(),
+            "reranker_mode": reranker.cached_mode(),
+            "db_path": config.db_path(),
+            "db_exists": os.path.exists(config.db_path()),
+            "llm_enabled": config.llm_enabled(),
+        })
+
+    def _get_metrics(self, _qs):
+        self._send(200, _metrics_snapshot())
+
+    def _get_recall(self, qs):
+        q = _text(qs, "q")
+        if not q:
+            return self._err(400, "missing query param 'q'")
+        k, err = _int_param(qs, "k", 3, strict=True)
+        if err:
+            return self._err(400, err)
+        # absent => the configured default (on: recall reinforcement is the
+        # use-it-or-lose-it design; AME_RECALL_UPDATE=0 turns it off for
+        # deployments where recall traffic is not "the agent using a memory")
+        do_update = _as_bool(qs.get("update", [None])[0], config.recall_update_default())
+        if self._READ_ONLY:
+            do_update = False  # read-only mode must never mutate memory strength/tau
+        # ?rerank=1/0 overrides the config default for this request;
+        # absent => config.reranker_enable() (the configured default).
+        do_rerank = _as_bool(qs["rerank"][0], False) if "rerank" in qs else None
+        include_raw = _as_bool(qs.get("include_raw", [None])[0], False)
+        results = do_recall(q, top_k=k, update=do_update, rerank=do_rerank,
+                            include_raw=include_raw)
+        _bump(recalls_served=1, recall_results=len(results))
+        self._send(200, {"ok": True, "query": q, "count": len(results),
+                         "updated": do_update, "results": results})
+
+    def _get_recent(self, qs):
+        k, err = _int_param(qs, "k", 5, strict=True)
+        if err:
+            return self._err(400, err)
+        results = get_recent(k=k)
+        self._send(200, {"ok": True, "count": len(results), "results": results})
+
+    def _get_letters(self, qs):
+        n, _ = _int_param(qs, "n", 3)
+        from . import letters as _letters
+        results = _letters.read_recent(n=n)
+        self._send(200, {"ok": True, "count": len(results), "letters": results})
+
+    def _get_engram_lookup(self, qs):
+        q = _text(qs, "q")
+        if not q:
+            return self._err(400, "missing query param 'q'")
+        k, _ = _int_param(qs, "k", 3)
+        from . import engram as _engram
+        results = _engram.lookup(q, top_k=k, update_hits=not self._READ_ONLY)
+        self._send(200, {"ok": True, "query": q, "count": len(results),
+                         "engrams": results})
+
+    def _get_engrams(self, qs):
+        n, _ = _int_param(qs, "n", 10)
+        from . import engram as _engram
+        results = _engram.list_top(n=n)
+        self._send(200, {"ok": True, "count": len(results), "engrams": results})
+
+    def _get_bootstrap(self, qs):
+        mc, _ = _int_param(qs, "max_chars", 3000)
+        from . import bootstrap as _bootstrap
+        text, stats = _bootstrap.build_pack(max_chars=mc, update_hits=not self._READ_ONLY)
+        self._send(200, {"ok": True, "stats": stats, "pack": text})
+
+    def _get_search(self, qs):
+        q = _text(qs, "q")
+        if not q:
+            return self._err(400, "missing query param 'q'")
+        k, err = _int_param(qs, "k", 5, strict=True)
+        if err:
+            return self._err(400, err)
+        results = search_keyword(q, k=k)
+        self._send(200, {"ok": True, "query": q, "count": len(results), "results": results})
+
+    def _get_sessions_active(self, _qs):
+        sessions = db.list_active_sessions()
+        self._send(200, {"ok": True, "count": len(sessions), "sessions": sessions})
+
+    def _get_social_fan(self, qs):
+        platform, uid = _text(qs, "platform"), _text(qs, "uid")
+        if not platform or not uid:
+            return self._err(400, "missing 'platform' or 'uid'")
+        _ensure_social()
+        card = social.get_fan(platform, uid)
+        self._send(200, {"ok": True, "found": card is not None, "fan": card})
+
+    def _get_social_fans(self, qs):
+        platform = _text(qs, "platform") or None
+        limit, _ = _int_param(qs, "limit", 100)
+        _ensure_social()
+        fans = social.list_fans(platform=platform, limit=limit)
+        self._send(200, {"ok": True, "count": len(fans), "fans": fans})
+
+    def _get_social_mood(self, qs):
+        limit, _ = _int_param(qs, "limit", 10)
+        _ensure_social()
+        self._send(200, {"ok": True,
+                         "current": social.get_mood(),
+                         "events": social.recent_mood_events(limit=limit)})
+
+    # --- POST -----------------------------------------------------------
+
+    def _post_remember(self, data):
+        topic = (data.get("topic") or "").strip()
+        summary = (data.get("summary") or "").strip()
+        if not topic or not summary:
+            return self._err(400, "missing 'topic' or 'summary'")
+        dedup = _as_bool(data.get("dedup"), True)
+        summarize = _as_bool(data.get("summarize"), True)
+        kind = data.get("kind") or "episode"
+        from .remember import KINDS
+        if kind not in KINDS:
+            return self._err(400, f"invalid 'kind' {kind!r}; expected one of {KINDS}")
+        rowid, action = do_remember(
+            topic=topic, summary=summary, raw=data.get("raw"),
+            ts=data.get("ts"), dedup=dedup, summarize=summarize,
+            session_id=data.get("session_id"), kind=kind,
+        )
+        _bump(remembers=1,
+              **({"remember_merges": 1} if action == "merged" else {}))
+        self._send(200, {"ok": True, "id": rowid, "action": action, "topic": topic})
+
+    def _post_engram_upsert(self, data):
+        concept = (data.get("concept") or "").strip()
+        state_summary = (data.get("state_summary") or "").strip()
+        if not concept or not state_summary:
+            return self._err(400, "missing 'concept' or 'state_summary'")
+        from . import engram as _engram
+        try:
+            concept, action = _engram.upsert(
+                concept, state_summary,
+                member_rowids=data.get("member_rowids"),
+                confidence=data.get("confidence"))
+        except ValueError as e:
+            return self._err(400, str(e))
+        self._send(200, {"ok": True, "concept": concept, "action": action})
+
+    def _post_letter_write(self, data):
+        body = (data.get("body") or "").strip()
+        if not body:
+            return self._err(400, "missing 'body'")
+        from . import letters as _letters
+        try:
+            lid, day = _letters.write_letter(body, day=data.get("day"))
+        except ValueError as e:
+            return self._err(400, str(e))
+        self._send(200, {"ok": True, "id": lid, "day": day})
+
+    def _post_forget(self, data):
+        # string booleans parse as booleans: {"purge": "false"} must not
+        # purge (bool("false") is True - it used to)
+        purge = _as_bool(data.get("purge"), False)
+        try:
+            threshold = float(data.get("threshold", 0.05))
+        except (TypeError, ValueError):
+            return self._err(400, "invalid 'threshold' (must be a number)")
+        r = decay_all(threshold=threshold, purge=purge)
+        _bump(forgets=1)
+        _set_stat("last_forget_purged", r.get("purged"))
+        self._send(200, {"ok": True, **r})
+
+    def _post_session_register(self, data):
+        sid = (data.get("session_id") or "").strip()
+        task = (data.get("task") or "").strip()
+        if not sid or not task:
+            return self._err(400, "missing 'session_id' or 'task'")
+        db.register_session(sid, task)
+        self._send(200, {"ok": True, "session_id": sid, "task": task})
+
+    def _post_session_heartbeat(self, data):
+        sid = (data.get("session_id") or "").strip()
+        if not sid:
+            return self._err(400, "missing 'session_id'")
+        ok = db.heartbeat_session(
+            sid, progress=data.get("progress"), task=data.get("task"),
+        )
+        if not ok:
+            return self._err(404, f"unknown session_id: {sid} (register first)")
+        self._send(200, {"ok": True, "session_id": sid})
+
+    def _post_session_finish(self, data):
+        sid = (data.get("session_id") or "").strip()
+        if not sid:
+            return self._err(400, "missing 'session_id'")
+        ok = db.finish_session(sid, result=data.get("result"))
+        if not ok:
+            return self._err(404, f"unknown session_id: {sid}")
+        self._send(200, {"ok": True, "session_id": sid, "status": "finished"})
+
+    def _post_social_fan(self, data):
+        platform = (data.get("platform") or "").strip()
+        uid = (data.get("uid") or "").strip()
+        if not platform or not uid:
+            return self._err(400, "missing 'platform' or 'uid'")
+        ints = {}
+        for key in ("favor", "favor_delta"):
+            val, err = _int_field(data, key)
+            if err:
+                return self._err(400, err)
+            ints[key] = val
+        _ensure_social()
+        card = social.upsert_fan(
+            platform, uid,
+            nickname=data.get("nickname"),
+            favor=ints["favor"],
+            favor_delta=ints["favor_delta"],
+            impression=data.get("impression"),
+            trait=data.get("trait"),
+            relation=data.get("relation"),
+            blacklist=data.get("blacklist"),
+        )
+        _bump(social_writes=1)
+        self._send(200, {"ok": True, "fan": card})
+
+    def _post_social_mood(self, data):
+        label = (data.get("label") or "").strip()
+        if not label:
+            return self._err(400, "missing 'label'")
+        ints = {}
+        for key in ("valence", "arousal"):
+            val, err = _int_field(data, key, default=0)
+            if err:
+                return self._err(400, err)
+            ints[key] = val
+        _ensure_social()
+        current = social.set_mood(
+            label, valence=ints["valence"], arousal=ints["arousal"],
+            reason=data.get("reason", ""),
+        )
+        _bump(social_writes=1)
+        self._send(200, {"ok": True, "mood": current})
 
     def log_message(self, fmt, *args):
         ts = datetime.now().strftime("%H:%M:%S")
@@ -772,17 +800,8 @@ def main():
     print(f"  auth        : {'bearer token (AME_API_TOKEN)' if config.api_token() else 'disabled (localhost default)'}")
     print("=" * 60)
     print("  endpoints:")
-    print("    GET  /health")
-    print("    GET  /metrics")
-    print("    GET  /recall?q=...&k=3       (?rerank=1 forces cross-encoder rerank)")
-    print("    GET  /recent?k=5")
-    print("    GET  /search?q=...")
-    print("    GET  /sessions/active")
-    print("    POST /remember")
-    print("    POST /forget")
-    print("    POST /session/register   {session_id, task}")
-    print("    POST /session/heartbeat  {session_id, progress?, task?}")
-    print("    POST /session/finish     {session_id, result?}")
+    for _m, _p, _d in BANNER_ENDPOINTS:
+        print(f"    {_m:<4} {_p:<18} {_d}")
     print("=" * 60, flush=True)
     if _mode == "hash-fallback":
         # Interrupted 'pip install [all]' leaves the package importable but
