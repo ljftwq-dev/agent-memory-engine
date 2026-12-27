@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   so a failure in the backfill left an empty index with live triggers (every
   memory gone from BM25 until the next start), and a write from another
   process could slip in unindexed between the statements.
+- A non-integer `favor` / `favor_delta` / `valence` / `arousal` in a social
+  POST is a 400; it used to surface as a 500 from inside `social.py`.
+- Fresh databases no longer print `migrated episodic: +kind` at every start
+  (the `kind` column is part of `CREATE TABLE`; the additive migration stays
+  for databases that predate it).
 
 ### Added
 - CI: a `test-extras` job installs `.[dev,mcp,jieba]` and fails if any test
@@ -91,6 +96,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   README and SECURITY.md say what the token is and is not (shared secret,
   no TLS, stdio boundary).
 - `.gitignore` also covers SQLite WAL/SHM sidecar files and tool caches.
+- **The HTTP handler is split into one method per route** (`do_GET` and
+  `do_POST` used to be ~180-line `if` chains). No response changed: a
+  characterization test pins the status and JSON keys of every route,
+  including its error branches. `WRITE_PATHS` is now derived from the route
+  table, so a new POST route cannot be left writable on a read-only server.
+- The startup banner lists all routes (it stopped at `/forget` while the
+  handler grew), and a test keeps the banner, the module docstring and the
+  handler equal.
+- Docs caught up with the code: `docs/architecture.md` describes what the
+  engine stores now (typed episodic memories, letters, the concept
+  directory, social memory) instead of "episodic only"; `docs/design.md`
+  covers hybrid recall, the cross-encoder and the tau cap; README (en/zh)
+  has the full module map, a "Known limitations" section, a note on what the
+  benchmark does not show, and a versioning statement. Tests tie the README
+  module list, the config tables and the endpoint list to the code.
+- CHANGELOG: a missing `[0.2.0]` entry was reconstructed from the git
+  history, and every version heading now has a working link (0.5.0 / 0.5.1
+  point at their release commits - they were published without tags).
+
+### Upgrade notes
+- Restart MCP clients after upgrading so they reload the tool list: the
+  tools gained behavior hints and `social_update_fan`'s `blacklist` is
+  optional (omit it to leave a fan's block status unchanged).
 
 ## [0.5.1] - 2026-10-28
 
@@ -228,6 +256,25 @@ Hardening & platforms pass — security, concurrency, and Windows are now first-
 - **WAL + `busy_timeout` on every connection** — concurrent readers never block behind a writer; cross-process access (e.g. MCP stdio against the same DB file) degrades gracefully instead of raising `database is locked`. Ships with an N-thread write stress test.
 - Engine robustness: validate `k` param, honor read-only mode on recall, auto-repair NULL `tau` rows.
 
+## [0.2.0] - 2026-08-14
+
+_(Reconstructed from the git history `v0.1.1..v0.2.0`; no entry was written
+at release time.)_
+
+### Added
+- **Docker + one-line installers** (`Dockerfile`, `install.sh`,
+  `install.ps1`), the comparison card ("us vs Mem0 vs Zep") and issue
+  templates.
+- Client-side live demo (Transformers.js + MiniLM) under `docs/demo`,
+  deployed to GitHub Pages by a workflow; falls back to hf-mirror.com when
+  the Hugging Face host times out.
+- Claude Code integration example (`.mcp.json` + `CLAUDE.md` snippet).
+- `CONTRIBUTING.md` and `SECURITY.md`.
+
+### Fixed
+- Engine robustness: validate the `k` param, honor read-only mode on
+  recall, auto-repair NULL `tau` rows.
+
 ## [0.1.1] - 2026-07-28
 
 Project "storefront" pass — the repo now shows what it does, not just describes it.
@@ -261,7 +308,14 @@ Initial public release. A long-term memory engine for coding agents.
 - Serialized DB writes + automatic periodic backups (safe snapshots via SQLite online backup).
 - Multi-agent `session_id` tagging to prevent cross-talk between sessions.
 
-[Unreleased]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.5.1...HEAD
+<!-- v0.5.0 and v0.5.1 were published without git tags, so their links compare
+     the release commits instead of tags (0a0a8d7 = 0.5.0, 9da8c30 = 0.5.1). -->
+[Unreleased]: https://github.com/ljftwq-dev/agent-memory-engine/compare/9da8c30...HEAD
+[0.5.1]: https://github.com/ljftwq-dev/agent-memory-engine/compare/0a0a8d7...9da8c30
+[0.5.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.4.0...0a0a8d7
+[0.4.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ljftwq-dev/agent-memory-engine/releases/tag/v0.1.0
