@@ -77,3 +77,12 @@ def test_recall_works_on_migrated_old_db():
     assert len(results) == 1
     assert results[0]["summary"] == summary
     assert results[0]["session_id"] is None
+
+
+def test_fresh_schema_needs_no_migration(capsys):
+    """A fresh database already carries every migrated column, so init_db
+    must not announce a migration (it used to print "+kind" on every start
+    because CREATE TABLE lacked the column the migration then added)."""
+    db.init_db(dim=embed.dim(), force=True)
+    assert "migrated" not in capsys.readouterr().out
+    assert {"session_id", "kind"} <= _episodic_cols()
