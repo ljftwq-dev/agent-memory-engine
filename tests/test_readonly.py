@@ -8,9 +8,7 @@ hit counters, and so did ``/bootstrap`` through its proactive probe.
 Run:  pytest -q tests/test_readonly.py
 """
 import hashlib
-import inspect
 import json
-import re
 import threading
 import urllib.error
 import urllib.request
@@ -111,14 +109,12 @@ def read_only_server(monkeypatch):
         srv.server_close()
 
 
-def test_every_post_route_is_listed_as_a_write_path():
-    """Completeness guard: whatever do_POST handles must be refused in
-    read-only mode. Fails as soon as a new POST route is added without
-    listing it in WRITE_PATHS (how /letter/write and /engram/upsert slipped)."""
-    handled = set(re.findall(r'url\.path == "([^"]+)"',
-                             inspect.getsource(server.Handler.do_POST)))
-    assert handled, "the regex no longer matches do_POST - update this test"
-    assert handled == server.Handler.WRITE_PATHS
+def test_post_table_covers_every_route():
+    """Completeness guard for the test below: the POSTS table must name every
+    route the handler serves, so a new endpoint cannot go untested (how
+    /letter/write and /engram/upsert once slipped past a hand-kept list)."""
+    assert {path for path, _ in POSTS} == set(server.Handler.POST_ROUTES)
+    assert server.Handler.WRITE_PATHS == frozenset(server.Handler.POST_ROUTES)
 
 
 def test_read_only_refuses_every_post(read_only_server):
