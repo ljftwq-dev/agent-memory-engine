@@ -62,12 +62,45 @@ This is the key idea: **similarity gets you in the door, importance decides the
 ranking.** A memory that is both topically relevant AND frequently recalled
 wins over a slightly-more-similar but never-used one.
 
+### Hybrid recall: vector + BM25 (`AME_HYBRID_ENABLE=1`, the default)
+
+Embeddings miss exact keywords (an error code, a function name, a Chinese
+term). Stage A therefore also runs a BM25 branch over an FTS5 index of
+`topic + summary` (`AME_BM25_POOL=15`) and the two rankings are fused with
+reciprocal rank fusion (`rrf` normalized to [0, 1]), which replaces `sim` in
+the score above.
+
+Trade-off, deliberate: a BM25 hit **bypasses the distance gate**. That is the
+point - a keyword match the vector path missed is exactly what hybrid recall
+is for - but it also means a query sharing one common word with an unrelated
+memory can pull that memory in. `AME_MIN_STRENGTH` and the strength half of
+the score are what push it back down; set `AME_HYBRID_ENABLE=0` to compare.
+
+### Cross-encoder rerank (`AME_RERANKER_ENABLE=0`, opt-in)
+
+With the extra installed, a cross-encoder (`bge-reranker-v2-m3`) re-scores
+every `(query, candidate)` pair after fusion and its score replaces `rrf`/`sim`.
+On the author's benchmark this is the largest single quality gain (README),
+at the cost of a second model in memory and a per-query inference pass.
+
+Its raw logits are **min-max normalized within each batch**: monotonic, so
+the ordering is the model's, but *relative* - the best candidate of a batch
+is always 1.0, even when nothing in the batch is relevant. Absolute
+relevance is therefore the gate's job, not the reranker's. If the model
+fails to load, recall silently keeps the fused ranking (visible in
+`GET /health` as `reranker_mode`).
+
 ## Ebbinghaus decay as lightweight utility
 
 `strength_now = exp(-Δt / τ)` with:
 - `Δt` = days since last recall (or creation)
 - `τ` = time constant; **`τ *= 1.5` on every recall**, so well-worn memories
-  decay slower.
+  decay slower. `AME_TAU_MAX_DAYS` (default: unlimited) caps it - uncapped,
+  about twenty recalls carry a 7-day τ past thirty years. The cap also pulls
+  an already overgrown τ back down on its next reinforcement.
+- `kind` sets the starting τ (`episode` 7 d, `fact` 30 d, `strategy` 90 d,
+  `capability` 180 d, `error` 365 d); `error` and `capability` memories
+  decay but are never purged by `forget --purge`.
 
 This is our substitute for the **Q-value** in the SJTU [MemRL paper]. We borrow
 the "two-stage retrieval + value-aware rerank" structure but drop the RL part.
@@ -124,3 +157,7 @@ This keeps the DB from bloating with near-duplicate episodes of recurring topics
 | Old memories cluttering results | run `forget --purge`, or ↓ `AME_MIN_STRENGTH` |
 | Same topic stored as many near-dupes | `AME_DEDUP_THRESHOLD` | ↑ (merge more aggressively) |
 | Recall feels slow at scale | `AME_RECALL_POOL` | ↓ (narrower candidate set) |
+| Keyword misses (error codes, names) | `AME_HYBRID_ENABLE` / `AME_BM25_POOL` | keep hybrid on; ↑ pool |
+| Unrelated memories pulled in by one shared word | `AME_HYBRID_ENABLE` | `0` (vector only) to compare |
+| Hot memories never fade | `AME_TAU_MAX_DAYS` | set a ceiling (e.g. `365`) |
+| Dashboards / probes reinforcing memories | `AME_RECALL_UPDATE` | `0`, or `?update=0` per request |

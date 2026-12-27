@@ -1,5 +1,10 @@
 # Security Policy
 
+## Supported versions
+
+The latest release (and `main`, where fixes land first). Fixes go to `main`
+and into the next release; there are no backport branches.
+
 ## Reporting a vulnerability
 
 If you discover a security vulnerability in agent-memory-engine, please report

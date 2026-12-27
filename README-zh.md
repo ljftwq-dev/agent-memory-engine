@@ -61,6 +61,8 @@ _Web 仪表盘——召回查询、浏览最近记忆、查看多 agent 实时�
 
 cross-encoder 是最大的单步收益——联合阅读 `(query, candidate)` 比分开编码更准，正如 IR 理论预测的那样。
 
+这个基准没有说明的东西：40 条记忆、24 个手工标注查询，是作者自己标注的单一数据集上的小样本，几个百分点的差异当噪声看；需要真实模型，所以不在 CI 里跑；只衡量排序质量，不衡量延迟。重排器的分数是批内相对分（见[已知局限](#已知局限)）。
+
 _2026-07-28 复现（BGE-m3 + bge-reranker-v2-m3）。自己跑：`python benchmark/run_benchmark.py`。_
 
 ---
@@ -103,8 +105,23 @@ GET  /metrics                使用量计数（可观测性）
 GET  /recall?q=&k=3          两阶段语义召回（核心）
 GET  /recent?k=5             最近 k 条记忆（按时间）
 GET  /search?q=              关键词 LIKE 匹配
-POST /remember               存一条记忆 {topic, summary, raw?, ...}
+GET  /letters?n=3            最近的信，按时间正序
+GET  /engram/lookup?q=       概念目录查询（"关于 X 我们知道什么"）
+GET  /engrams?n=10           概念目录总览，置信度高的在前
+GET  /bootstrap              冷启动包（信 + 目录 + 错误教训 + 会话）
+GET  /sessions/active        其他 agent 当前在做什么
+GET  /social/fan             一张粉丝卡（?platform=&uid=）
+GET  /social/fans            粉丝卡列表，好感高的在前
+GET  /social/mood            当前情绪 + 最近的情绪事件
+POST /remember               存一条记忆 {topic, summary, raw?, kind?}
 POST /forget                 跑一次艾宾浩斯衰减 {purge?, threshold?}
+POST /letter/write           追加一封写给未来自己的信
+POST /engram/upsert          登记/刷新一个概念
+POST /session/register       登记一个会话 {session_id, task}
+POST /session/heartbeat      刷新会话心跳 {session_id, progress?, task?}
+POST /session/finish         标记会话完成 {session_id, result?}
+POST /social/fan             新建/更新一张粉丝卡
+POST /social/mood            设置情绪 {label, valence?, arousal?}
 ```
 
 调门槛/池子大小/衰减参数时，看看使用量趋势：
@@ -190,25 +207,29 @@ python -m engine.recall "vector search" -k 3
 agent-memory-engine/
 ├── engine/            核心引擎
 │   ├── config.py      .env / 环境变量加载（无硬编码路径）
-│   ├── db.py          SQLite + sqlite-vec schema
-│   ├── embed.py       BGE-m3 embedder + 哈希兜底
-│   ├── recall.py      两阶段检索 + 门控（核心）
+│   ├── db.py          SQLite + sqlite-vec schema、FTS5 索引、会话、备份
+│   ├── embed.py       BGE-m3 embedder + 确定性哈希兜底
+│   ├── bm25.py        纯 Python BM25（仅当 SQLite 没有 FTS5 时用）
+│   ├── tokenize.py    ASCII + 中文分词（jieba 可选）
+│   ├── recall.py      混合检索 + 门控 + 艾宾浩斯重排（核心）
 │   ├── reranker.py    可选的 cross-encoder 精确重排
-│   ├── remember.py    存储 + 可选 LLM 摘要 + 去重合并
+│   ├── remember.py    存储 + 可选 LLM 摘要 + 去重合并 + 记忆类型
 │   ├── forget.py      艾宾浩斯衰减循环（夜间 cron）
-│   └── server.py      标准库 HTTP 服务
-├── examples/
-│   ├── seed_demo.py              灌入通用演示数据
-│   ├── opencode/memory.ts        opencode 插件参考（注入 + 召回 + 存储）
-│   └── claude-code/              .mcp.json + CLAUDE.md 片段（模型驱动）
-├── tests/
-│   ├── conftest.py               临时 DB + 强制哈希兜底（CI 友好）
-│   ├── test_recall.py            门控 / 去重 / 衰减 / 强化测试
-│   └── test_reranker.py          重排兜底 / mock 提升测试
-└── docs/
-    ├── architecture.md           四层记忆模型 + 模块图
-    └── design.md                 为什么两阶段、为什么不上完整 RL
+│   ├── reembed.py     找出并修复哈希兜底期间存入的记忆
+│   ├── letters.py     只追加的信箱（写给未来自己）
+│   ├── engram.py      概念级目录（engram 层）
+│   ├── consolidate.py 夜间聚类、重定型、蒸馏
+│   ├── bootstrap.py   冷启动包
+│   ├── social.py      粉丝卡 + 持久情绪（人格 agent）
+│   ├── server.py      标准库 HTTP 服务 + 网页面板
+│   └── mcp_server.py  stdio MCP 代理（转到 HTTP 服务）
+├── benchmark/         数据集 + 指标 + run_benchmark.py
+├── examples/          opencode 插件、Claude Code / Cursor MCP 配置、seed_demo.py
+├── tests/             pytest 测试（哈希兜底 embedder、临时 DB）
+└── docs/              architecture.md、design.md、图片、在线 demo
 ```
+
+_（有一个测试保证这份清单和 `engine/` 里的模块一致。）_
 
 ---
 
@@ -222,6 +243,16 @@ agent-memory-engine/
 4. **不上完整 RL**：对话没有干净的奖励信号；编一个代理奖励带来的噪声比 Q 值本身还大。
 
 完整论述：[`docs/design.md`](docs/design.md)。
+
+---
+
+## 已知局限
+
+- **重排器分数是相对的。** 开启 cross-encoder 后，原始分数在每一批候选内做 min-max 归一化，批内最佳恒为 1.0——哪怕整批都不相关。挡噪声靠的是距离门控，重排器只给活下来的排序。
+- **BM25 命中绕过距离门控**（设计如此：这正是混合召回的救回机制）。查询和一个无关记忆共用一个常见词，就可能把它带进来。调低 `AME_BM25_POOL`，或设 `AME_HYBRID_ENABLE=0` 对比。
+- **哈希兜底会留痕。** 模型不可用时存入的记忆带着伪随机向量；模型装好后用 `python -m engine.reembed` 找出并修复。
+- **单进程、单用户。** 一个服务进程独占 DB 文件；token 是共享的（没有按用户的鉴权）；其他写者只靠 SQLite 5 秒 busy timeout 兜底（见[并发模型](#并发模型)）。
+- **基准很小。** 见[基准测试](#基准测试)下面的说明。
 
 ---
 
@@ -249,6 +280,7 @@ agent-memory-engine/
 | `AME_BACKUP_INTERVAL_HOURS` | `6` | 快照频率 |
 | `AME_BACKUP_KEEP` | `5` | 只保留最新的 N 份备份 |
 | `AME_SESSION_TIMEOUT_HOURS` | `2` | 会话超过此时长无心跳即判为过期 |
+| `AME_JIEBA_WORDS` | （空） | 逗号分隔的领域词，让 jieba 把它们当作整词（如 `机器学习,因子库`） |
 | `AME_RECALL_UPDATE` | `1` | `GET /recall` 是否刷新 strength/τ，请求里 `?update=0` 可单独关闭（`0` = 召回永不强化） |
 | `AME_TAU_MAX_DAYS` | `0` | τ 的上限（天）；`0` = 不设上限（历史行为） |
 | `AME_CORS_ORIGIN` | （空） | `Access-Control-Allow-Origin`，给另一个源上的浏览器 UI 用；空 = 仅同源，`*` = 任意页面 |
@@ -259,11 +291,18 @@ agent-memory-engine/
 ## 测试
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp,jieba]"
 pytest -q
+ruff check .
 ```
 
-测试跑在哈希兜底 embedder 上（不下载模型），所以快、CI 友好。覆盖：创建、精确匹配召回、门控、去重合并、艾宾浩斯衰减、召回时强化、向量维度一致性、混合 RRF 救回/归一化，以及重排兜底 + mock 提升行为。
+测试跑在哈希兜底 embedder 上（不下载模型），所以快、CI 友好。只装 `.[dev]` 时 MCP 和 jieba 相关的用例会被跳过，所以 CI 里专门有一个 job 装齐全部扩展，只要有跳过就判失败。覆盖：创建、精确匹配召回、门控、去重合并、艾宾浩斯衰减、召回时强化、向量维度一致性、混合 RRF 救回/归一化、重排兜底 + mock 提升行为、记忆类型、信箱、概念目录、只读模式、bearer token 鉴权、写锁纪律（每个写路径都在持锁时提交）、各 HTTP 路由的响应形状，以及 MCP 代理。
+
+---
+
+## 版本
+
+`0.x` 阶段：小版本可能改变行为——CHANGELOG 里会写明；补丁版本只修问题。改动先记在 [CHANGELOG.md](CHANGELOG.md) 的 `[Unreleased]` 段，发版时归入版本段；安全修复落在 `main` 和下一个版本里。受支持的版本：最新一版。
 
 ---
 
