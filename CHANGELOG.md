@@ -6,7 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+**Two behaviour changes** (details under *Fixed* / *Changed*, upgrade notes at the end):
+- **CORS headers are off by default.** Before, every response carried
+  `Access-Control-Allow-Origin: *`, which let any web page read the API and POST to a
+  local engine. Set `AME_CORS_ORIGIN=<origin>` (or `*` for the old behaviour) if a
+  browser UI on another origin talks to the engine.
+- **In `social_update_fan`, omitting `blacklist` now means "leave it as it is."**
+  It used to mean "unblock".
+- `requires-python` is `>=3.10` (PyPI still said `>=3.9` for 0.5.1; the code already
+  assumed it).
+
 ### Fixed
+- `agent-memory-mcp` without the `[mcp]` extra prints how to install it
+  (`pip install 'agent-memory-engine-ljf[mcp]'`) instead of a `ModuleNotFoundError`
+  traceback. The entry point ships with the base package; the `mcp` package does not.
 - **Concurrent writes no longer fail with `database is locked` during a
   decay pass or a directory lookup.** `forget.decay_all` and `engram.lookup`
   took `WRITE_LOCK` per row but committed only after the loop, so the write
@@ -119,6 +134,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Restart MCP clients after upgrading so they reload the tool list: the
   tools gained behavior hints and `social_update_fan`'s `blacklist` is
   optional (omit it to leave a fan's block status unchanged).
+- CORS is off by default now. A browser UI on another origin needs
+  `AME_CORS_ORIGIN=<its origin>`; `AME_CORS_ORIGIN=*` restores the old headers.
+- Python 3.9 is no longer supported (`requires-python >= 3.10`).
 
 ## [0.5.1] - 2026-10-28
 
@@ -310,7 +328,8 @@ Initial public release. A long-term memory engine for coding agents.
 
 <!-- v0.5.0 and v0.5.1 were published without git tags, so their links compare
      the release commits instead of tags (0a0a8d7 = 0.5.0, 9da8c30 = 0.5.1). -->
-[Unreleased]: https://github.com/ljftwq-dev/agent-memory-engine/compare/9da8c30...HEAD
+[Unreleased]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/9da8c30...v0.6.0
 [0.5.1]: https://github.com/ljftwq-dev/agent-memory-engine/compare/0a0a8d7...9da8c30
 [0.5.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.4.0...0a0a8d7
 [0.4.0]: https://github.com/ljftwq-dev/agent-memory-engine/compare/v0.3.1...v0.4.0

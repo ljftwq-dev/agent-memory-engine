@@ -2,6 +2,6 @@
 
 from . import config  # noqa: F401  (re-export so `from engine import config` works)
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 __all__ = ["config", "__version__"]
