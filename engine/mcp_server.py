@@ -47,7 +47,7 @@ import urllib.request
 try:
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
-except ModuleNotFoundError as exc:                      # mcp is an optional extra ([mcp] in pyproject)
+except ModuleNotFoundError as exc:                      # mcp is an optional extra, see pyproject
     hint = "pip install 'agent-memory-engine-ljf[mcp]'"
     raise SystemExit(f"[FATAL] {exc.name} is not installed; "
                      f"agent-memory-mcp needs the [mcp] extra:\n        {hint}") from None
